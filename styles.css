@@ -23,10 +23,8 @@ body {
   font-family: Manrope, sans-serif;
   color: var(--paper);
   background:
-    radial-gradient(ellipse at 50% -8%, rgba(255, 214, 120, 0.34), transparent 38%),
-    radial-gradient(circle at 8% 78%, rgba(196, 30, 58, 0.2), transparent 26%),
-    radial-gradient(circle at 92% 72%, rgba(47, 138, 76, 0.24), transparent 28%),
-    linear-gradient(180deg, #0a1c62 0%, #07164f 42%, #040c2c 100%);
+    radial-gradient(ellipse at 50% -10%, rgba(255, 214, 120, 0.22), transparent 36%),
+    linear-gradient(180deg, #0a1c62 0%, #07164f 46%, #040c2c 100%);
   overflow-x: hidden;
 }
 
@@ -43,62 +41,40 @@ body {
   inset: 0;
   z-index: 0;
   background-image:
-    radial-gradient(1.5px 1.5px at 12% 18%, rgba(255, 244, 210, 0.9), transparent),
-    radial-gradient(1px 1px at 28% 32%, rgba(255, 255, 255, 0.7), transparent),
-    radial-gradient(1.5px 1.5px at 46% 14%, rgba(255, 230, 160, 0.85), transparent),
-    radial-gradient(1px 1px at 63% 26%, rgba(255, 255, 255, 0.65), transparent),
-    radial-gradient(2px 2px at 78% 12%, rgba(255, 236, 180, 0.9), transparent),
-    radial-gradient(1px 1px at 88% 34%, rgba(255, 255, 255, 0.55), transparent),
-    radial-gradient(1.5px 1.5px at 18% 48%, rgba(255, 255, 255, 0.4), transparent),
-    radial-gradient(1px 1px at 72% 44%, rgba(255, 244, 210, 0.45), transparent);
+    radial-gradient(1.4px 1.4px at 18px 22px, rgba(255, 244, 210, 0.85), transparent),
+    radial-gradient(1px 1px at 72px 64px, rgba(255, 255, 255, 0.55), transparent),
+    radial-gradient(1.6px 1.6px at 128px 30px, rgba(255, 230, 160, 0.75), transparent),
+    radial-gradient(1px 1px at 46px 118px, rgba(255, 255, 255, 0.4), transparent),
+    radial-gradient(1.2px 1.2px at 150px 140px, rgba(255, 244, 210, 0.5), transparent);
+  background-size: 180px 180px;
 }
 
 .pines {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 132px;
+  height: 118px;
   z-index: 1;
   background:
-    linear-gradient(180deg, transparent, rgba(8, 28, 22, 0.2)),
-    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 140' preserveAspectRatio='none'><path fill='%232f8a4c' d='M0 140V92l38-46 22 28 34-54 28 40 30-62 36 58 26-36 40 52 24-30 42 48 28-44 34 50 30-38 38 46 26-28 40 40 32-50 36 54 28-34 42 42 30-48 34 52 26-30 40 38V140z'/><path fill='%231f6b3a' d='M0 140V108l46-28 30 18 40-36 34 24 38-40 42 34 36-22 44 30 38-26 40 32 34-20 46 28 36-24 42 30 34-18 48 26V140z'/><path fill='%23f4f7ff' opacity='.85' d='M0 96l38-46 8 10-28 34zm94-22 34-54 8 12-26 40zm92-12 30-62 8 12-24 48zm96 8 40 52 8-10-32-42zm118-6 34 50 8-12-28-40zm122 4 40 40 8-10-32-32zm118-8 36 54 8-12-28-42zm116 6 34 52 8-10-28-42z'/></svg>")
-    bottom center / 100% 132px no-repeat;
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='118' viewBox='0 0 180 118'><polygon fill='%232f8a4c' points='42,16 18,70 66,70'/><polygon fill='%231f6b3a' points='42,40 10,104 74,104'/><rect fill='%233b2a1a' x='38' y='104' width='8' height='14'/><polygon fill='%232f8a4c' points='128,8 100,66 156,66'/><polygon fill='%231f6b3a' points='128,34 92,108 164,108'/><rect fill='%233b2a1a' x='124' y='108' width='8' height='10'/><polygon fill='%23f4f7ff' points='42,16 34,32 50,32'/><polygon fill='%23f4f7ff' points='128,8 119,26 137,26'/></svg>")
+    bottom left / 180px 118px repeat-x;
 }
 
 .garland {
   top: 0;
   left: 0;
   right: 0;
-  height: 54px;
+  height: 46px;
   z-index: 6;
   background:
-    radial-gradient(circle at 7% 62%, #ff5a5a 0 6px, #ffd27a 7px 8px, transparent 9px),
-    radial-gradient(circle at 18% 78%, #f5d76e 0 6px, #fff3c4 7px 8px, transparent 9px),
-    radial-gradient(circle at 29% 60%, #3ecf6a 0 6px, #b8f0c8 7px 8px, transparent 9px),
-    radial-gradient(circle at 40% 80%, #ff5a5a 0 6px, #ffd27a 7px 8px, transparent 9px),
-    radial-gradient(circle at 51% 62%, #f5d76e 0 6px, #fff3c4 7px 8px, transparent 9px),
-    radial-gradient(circle at 62% 78%, #3ecf6a 0 6px, #b8f0c8 7px 8px, transparent 9px),
-    radial-gradient(circle at 73% 60%, #ff5a5a 0 6px, #ffd27a 7px 8px, transparent 9px),
-    radial-gradient(circle at 84% 80%, #f5d76e 0 6px, #fff3c4 7px 8px, transparent 9px),
-    radial-gradient(circle at 94% 62%, #3ecf6a 0 6px, #b8f0c8 7px 8px, transparent 9px),
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='46' viewBox='0 0 120 46'><path d='M0 12 H120' stroke='%231f6b3a' stroke-width='3' fill='none'/><path d='M20 12 V20' stroke='%231f6b3a' stroke-width='2'/><path d='M60 12 V20' stroke='%231f6b3a' stroke-width='2'/><path d='M100 12 V20' stroke='%231f6b3a' stroke-width='2'/><circle cx='20' cy='28' r='7' fill='%23c41e3a'/><circle cx='60' cy='28' r='7' fill='%23f5d76e'/><circle cx='100' cy='28' r='7' fill='%233ecf6a'/><circle cx='18' cy='26' r='2' fill='%23ffd0d6'/><circle cx='58' cy='26' r='2' fill='%23fff6d2'/><circle cx='98' cy='26' r='2' fill='%23d8ffe4'/></svg>")
+    top left / 120px 46px repeat-x,
     linear-gradient(#0a1858, transparent);
-  filter: drop-shadow(0 0 8px rgba(245, 215, 110, 0.45));
   animation: twinkle 2.8s ease-in-out infinite;
 }
 
 .garland::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 10px;
-  height: 28px;
-  background:
-    radial-gradient(120% 80% at 10% 0, transparent 58%, #1f6b3a 59% 68%, transparent 69%),
-    radial-gradient(120% 80% at 30% 0, transparent 58%, #1f6b3a 59% 68%, transparent 69%),
-    radial-gradient(120% 80% at 50% 0, transparent 58%, #1f6b3a 59% 68%, transparent 69%),
-    radial-gradient(120% 80% at 70% 0, transparent 58%, #1f6b3a 59% 68%, transparent 69%),
-    radial-gradient(120% 80% at 90% 0, transparent 58%, #1f6b3a 59% 68%, transparent 69%);
+  content: none;
 }
 
 .snow {
@@ -128,11 +104,7 @@ body {
 }
 
 .baubles {
-  inset: 0;
-  z-index: 2;
-  background:
-    radial-gradient(circle at 5% 93%, #1f6b3a 0 8px, #f5d76e 9px 11px, transparent 12px),
-    radial-gradient(circle at 95% 91%, #c41e3a 0 9px, #f5d76e 10px 12px, transparent 13px);
+  display: none;
 }
 
 @keyframes snowfall {
@@ -154,7 +126,7 @@ body {
   z-index: 3;
   width: min(720px, 100%);
   margin: 0 auto;
-  padding: 58px 12px calc(140px + env(safe-area-inset-bottom));
+  padding: 54px 12px calc(128px + env(safe-area-inset-bottom));
 }
 
 h1, h2, h3, .brand, .code, .cell, .topic {
@@ -185,20 +157,7 @@ h1, h2, h3, .brand, .code, .cell, .topic {
 }
 
 .hero::before, .panel::before, .lobby-card::before, .question::before, .special::before {
-  content: "";
-  position: absolute;
-  left: 16px;
-  right: 16px;
-  top: -7px;
-  height: 12px;
-  border-radius: 12px;
-  background:
-    radial-gradient(circle at 12% 80%, #fff 0 7px, transparent 8px),
-    radial-gradient(circle at 28% 40%, #f4f7ff 0 6px, transparent 7px),
-    radial-gradient(circle at 47% 90%, #fff 0 8px, transparent 9px),
-    radial-gradient(circle at 66% 50%, #eef3ff 0 6px, transparent 7px),
-    radial-gradient(circle at 84% 80%, #fff 0 7px, transparent 8px);
-  opacity: 0.9;
+  content: none;
 }
 
 .board-wrap { padding: 12px; }
@@ -507,7 +466,6 @@ body.board-mode button.back { opacity: 0.7; }
   .topic { font-size: 10px; min-height: 58px; }
   .prompt { font-size: 21px; }
   .cell { font-size: 18px; min-height: 48px; }
-  .baubles { opacity: 0.85; }
   body.board-mode .topic { font-size: 11px; min-height: 62px; }
   body.board-mode .cell { font-size: 20px; min-height: 52px; }
 }
