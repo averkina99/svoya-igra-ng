@@ -433,12 +433,15 @@ function hostGame(state) {
   if (["preview", "open", "buzz", "answering", "reveal"].includes(room.phase) && current) {
     return `<section>
       <div class="brand">Пульт ведущего</div>
+      ${room.phase === "open" ? timerHtml(current.deadline, "Кнопка через") : ""}
+      ${room.phase === "buzz" ? timerHtml(current.deadline, "На кнопку") : ""}
+      ${room.phase === "answering" ? timerHtml(current.deadline, "На ответ") : ""}
       ${currentQuestionHtml(current, { showAnswer: true })}
-      ${room.phase === "open" ? `${timerHtml(current.deadline, "Кнопка через")}<button class="ghost wide" data-action="nobody">Никто не ответил</button>` : ""}
-      ${room.phase === "buzz" ? `${timerHtml(current.deadline, "На кнопку")}<div class="banner">Ждём первое нажатие</div><button class="ghost wide" data-action="nobody">Никто не ответил</button>` : ""}
+      ${room.phase === "open" ? `<button class="ghost wide" data-action="nobody">Никто не ответил</button>` : ""}
+      ${room.phase === "buzz" ? `<div class="banner">Ждём первое нажатие</div><button class="ghost wide" data-action="nobody">Никто не ответил</button>` : ""}
       ${
         room.phase === "answering"
-          ? `${timerHtml(current.deadline, "На ответ")}<div class="banner">Отвечает ${escapeHtml(winner?.name || "игрок")}</div>
+          ? `<div class="banner">Отвечает ${escapeHtml(winner?.name || "игрок")}</div>
              <div class="row"><button class="gold" data-action="correct">Верно</button><button class="cranberry" data-action="wrong">Неверно</button></div>`
           : ""
       }
@@ -513,12 +516,13 @@ function playerGame(state) {
   } else if (current && ["open", "buzz", "answering", "reveal"].includes(room.phase)) {
     const canBuzz = room.phase === "buzz" && !alreadyWrong;
     body = `<section>
-      ${currentQuestionHtml(current, { showAnswer: room.phase === "reveal" })}
       ${room.phase === "open" ? timerHtml(current.deadline, "Кнопка через") : ""}
       ${room.phase === "buzz" ? timerHtml(current.deadline, "На кнопку") : ""}
+      ${room.phase === "answering" ? timerHtml(current.deadline, "На ответ") : ""}
+      ${currentQuestionHtml(current, { showAnswer: room.phase === "reveal" })}
       ${
         room.phase === "answering"
-          ? `${timerHtml(current.deadline, "На ответ")}<div class="banner">${current.winnerId === you.id ? "Отвечайте вслух" : `Отвечает ${escapeHtml(winner?.name || "игрок")}`}</div>`
+          ? `<div class="banner">${current.winnerId === you.id ? "Отвечайте вслух" : `Отвечает ${escapeHtml(winner?.name || "игрок")}`}</div>`
           : ""
       }
       ${room.phase === "reveal" ? `<div class="banner">Ответ: ${escapeHtml(current.answer || "")}</div>` : ""}
