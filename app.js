@@ -1,6 +1,6 @@
 import mqtt from "https://esm.sh/mqtt@5.10.4";
 import QRCode from "https://esm.sh/qrcode@1.5.4";
-import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=25";
+import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=26";
 
 const app = document.querySelector("#app");
 const zoom = document.querySelector("#zoom");
@@ -45,9 +45,13 @@ const store = {
   lastPointerActionAt: 0,
   pointerHandled: false,
   pendingCmd: null,
+  pendingAction: "",
   pressTimer: null,
+  cmdTimer: null,
   readSyncAt: 0,
 };
+
+const BUILD = 26;
 
 localStorage.setItem("si-client", store.clientId);
 
@@ -90,21 +94,49 @@ function publish(kind, payload, retain = false) {
 
 function rememberPlayerCommand(payload) {
   store.pendingCmd = { payload, tries: 0, at: Date.now() };
+  store.pendingAction = payload.type;
+  startCommandRetry();
+}
+
+function startCommandRetry() {
+  if (store.cmdTimer) return;
+  store.cmdTimer = setInterval(() => {
+    retryPlayerCommand();
+    if (!store.pendingCmd) {
+      clearInterval(store.cmdTimer);
+      store.cmdTimer = null;
+    }
+  }, 250);
 }
 
 function retryPlayerCommand() {
   const pending = store.pendingCmd;
   if (!pending || store.role !== "player") return;
-  if (Date.now() - pending.at > 2500 || pending.tries >= 3) {
+  if (Date.now() - pending.at > 8000) {
     store.pendingCmd = null;
+    store.pendingAction = "";
+    store.error = "Нажатие не дошло. Нажмите ещё раз.";
+    render();
     return;
   }
   pending.tries += 1;
   publish("cmd", pending.payload);
+  requestFreshState();
 }
 
 function clearPlayerCommand() {
   store.pendingCmd = null;
+  store.pendingAction = "";
+}
+
+async function checkBuild() {
+  try {
+    const response = await fetch(`./version.json?_=${Date.now()}`, { cache: "no-store" });
+    const data = await response.json();
+    if (Number(data.v) > BUILD) location.reload();
+  } catch {
+    // A missing version file must not stop the game.
+  }
 }
 
 function showToast(message) {
@@ -203,10 +235,11 @@ function refreshPlayerView() {
     const you = store.state.you;
     const room = store.state.room;
     if (pending?.type === "player:bid" && room.current?.bids?.[you.id]) clearPlayerCommand();
-    if (pending?.type === "player:buzz" && (room.current?.winnerId === you.id || room.phase === "answering")) clearPlayerCommand();
+    if (pending?.type === "player:buzz" && (room.current?.winnerId === you.id || room.phase === "answering" || room.phase === "reveal")) clearPlayerCommand();
     if (pending?.type === "player:select" && room.phase !== "board") clearPlayerCommand();
     if (pending?.type === "player:wager" && room.final?.yourWager != null) clearPlayerCommand();
     if (pending?.type === "player:finalAnswer" && room.final?.yourAnswer) clearPlayerCommand();
+    if (notice) clearPlayerCommand();
   }
   try {
     sessionStorage.setItem(`si-live-${store.publicRoom.code}`, JSON.stringify(store.publicRoom));
@@ -398,6 +431,7 @@ function connectBroker(url) {
     reconnectPeriod: 2000,
     connectTimeout: 8000,
   });
+  client.brokerUrl = url;
   store.clients.push(client);
   store.client = client;
   client.on("connect", () => {
@@ -419,6 +453,7 @@ function connectBroker(url) {
     } else if (store.role === "rooms") {
       client.subscribe("svoya-ng/rooms/+", { qos: 1 });
     }
+    flushPlayerQueue();
     render();
   });
   client.on("message", (name, raw) => {
@@ -481,6 +516,21 @@ function connectAll() {
   }, 9000);
 }
 
+function ensureBrokers() {
+  store.clients = store.clients.filter((client) => client && !client.disconnecting);
+  for (const url of BROKERS) {
+    const alive = store.clients.some((client) => client.connected && client.brokerUrl === url);
+    const pending = store.clients.some((client) => !client.connected && client.brokerUrl === url);
+    if (!alive && !pending) connectBroker(url);
+  }
+  store.connected = store.clients.some((client) => client.connected);
+}
+
+function flushPlayerQueue() {
+  if (store.role !== "player" || !store.pendingCmd) return;
+  publish("cmd", store.pendingCmd.payload);
+}
+
 function acceptIncomingState(message) {
   if (!message || message.code !== store.roomCode || !message.phase) return false;
   const incomingAt = Number(message.updatedAt) || 0;
@@ -513,14 +563,21 @@ function requestFreshState() {
 }
 
 function ensureLive() {
+  if (store.role === "host") {
+    if (!store.clients.some((client) => client.connected)) ensureBrokers();
+    return;
+  }
   if (store.role !== "player" && store.role !== "board") return;
   const stale = store.lastStateAt && Date.now() - store.lastStateAt > 2000;
   const silent = !store.lastStateAt && store.listenStartedAt && Date.now() - store.listenStartedAt > 2000;
   const offline = !store.clients.some((client) => client.connected);
-  if (!stale && !silent && !offline) return;
-  if (Date.now() - store.lastReconnectAt < 4000) return;
-  store.lastReconnectAt = Date.now();
-  connectAll();
+  if (offline || silent) {
+    if (Date.now() - store.lastReconnectAt < 1500) return;
+    store.lastReconnectAt = Date.now();
+    ensureBrokers();
+    return;
+  }
+  if (stale) requestFreshState();
 }
 
 function wakeRoom() {
@@ -807,13 +864,18 @@ function send(type, payload = {}) {
   if (store.role === "player") {
     const command = { type, clientId: store.clientId, playerId: store.playerId, ...payload };
     const sent = publish("cmd", command);
-    if (!sent) {
-      store.error = "Нет связи. Нажатие не ушло.";
-      render();
-      return;
-    }
     if (["player:bid", "player:buzz", "player:select", "player:wager", "player:finalAnswer"].includes(type)) {
       rememberPlayerCommand(command);
+      store.error = "";
+      render();
+      requestFreshState();
+      return;
+    }
+    if (!sent) {
+      store.error = "Связь ещё поднимается. Нажатие отправится само.";
+      store.pendingCmd = { payload: command, tries: 0, at: Date.now() };
+      startCommandRetry();
+      render();
     }
   }
 }
@@ -1236,7 +1298,9 @@ function playerGame(state) {
   if (room.phase === "lobby") body = playerLobby(room);
   else if (room.phase === "board") {
     const canPick = !room.chooserId || room.chooserId === you.id;
-    body = `<section class="panel">
+    body = store.pendingAction === "player:select"
+      ? `<section class="panel"><div class="brand">Вопрос</div><p class="lead">Открываю вопрос…</p></section>`
+      : `<section class="panel">
       ${chooserBanner(room, you)}
       ${boardHtml(room, canPick)}
     </section>`;
@@ -1252,7 +1316,7 @@ function playerGame(state) {
       <h2>Вопрос со ставкой</h2>
       <p class="lead">${escapeHtml(current.topic)} · ${current.value}</p>
       <input id="bid" type="number" min="${min}" max="${max}" value="${mine?.amount ?? min}" />
-      <button class="gold wide" data-action="bid" style="margin-top:12px">${mine ? "Изменить ставку" : "Сделать ставку"}</button>
+      <button class="gold wide" data-action="bid" style="margin-top:12px">${store.pendingAction === "player:bid" ? "Ставка отправляется…" : mine ? "Изменить ставку" : "Сделать ставку"}</button>
       ${bidsHtml(room, current, false)}
     </section>`;
   } else if (["open", "buzz", "answering", "reveal"].includes(room.phase)) {
@@ -1284,7 +1348,7 @@ function playerGame(state) {
         ${
           ["open", "buzz"].includes(room.phase) && !solo
             ? `<button class="buzzer" data-action="buzz" ${canBuzz ? "" : "disabled"}>${
-                soloBlocked ? "Сейчас отвечает другой игрок" : alreadyWrong ? "Вы уже отвечали" : canBuzz ? "Отвечаю" : "Сначала прочитайте вопрос"
+                soloBlocked ? "Сейчас отвечает другой игрок" : alreadyWrong ? "Вы уже отвечали" : store.pendingAction === "player:buzz" ? "Ждём ведущего…" : canBuzz ? "Отвечаю" : "Сначала прочитайте вопрос"
               }</button>`
             : ""
         }
@@ -1359,6 +1423,7 @@ function viewSignature() {
     hostScreen: store.hostScreen,
     error: store.error,
     toast: store.toast,
+    pendingAction: store.pendingAction,
     audioReady: store.audioReady,
     boardQr: store.boardQr,
     phase: room.phase,
@@ -1575,6 +1640,8 @@ document.addEventListener("pointercancel", () => {
   releasePress();
 }, { passive: true });
 render();
+checkBuild();
+setInterval(checkBuild, 15000);
 
 const roomFromLink = params.get("room");
 const boardFromLink = params.get("board") === "1";
