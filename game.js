@@ -1,4 +1,4 @@
-import { createRandomPack } from "./questions.js?v=10";
+import { createRandomPack } from "./questions.js?v=11";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -54,6 +54,7 @@ export function createRoom(code) {
     notices: {},
     settings: { ...DEFAULT_SETTINGS },
     rev: 0,
+    updatedAt: 0,
     joinUrl: "",
     qr: "",
   };
@@ -96,6 +97,7 @@ export function publicState(room) {
   return {
     code: room.code,
     rev: room.rev || 0,
+    updatedAt: room.updatedAt || 0,
     phase: room.phase,
     topics: room.pack.topics,
     values: room.pack.values,

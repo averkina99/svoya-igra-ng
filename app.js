@@ -1,6 +1,6 @@
 import mqtt from "https://esm.sh/mqtt@5.10.4";
 import QRCode from "https://esm.sh/qrcode@1.5.4";
-import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=10";
+import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=11";
 
 const app = document.querySelector("#app");
 const zoom = document.querySelector("#zoom");
@@ -91,6 +91,7 @@ function applyVisibleSettings() {
 function publishHostState() {
   if (!store.room) return;
   store.room.rev = (store.room.rev || 0) + 1;
+  store.room.updatedAt = Date.now();
   publish("state", publicState(store.room), true);
 }
 
@@ -157,9 +158,9 @@ function connectBroker(url) {
     }
     if (store.role === "host" && name === topic("cmd")) store.engine.handle(message);
     if (store.role === "player" && name === topic("state")) {
-      const incomingRev = Number(message.rev) || 0;
-      const currentRev = Number(store.publicRoom?.rev) || 0;
-      if (incomingRev && currentRev && incomingRev < currentRev) return;
+      const incomingAt = Number(message.updatedAt) || 0;
+      const currentAt = Number(store.publicRoom?.updatedAt) || 0;
+      if (incomingAt && currentAt && incomingAt < currentAt) return;
       store.publicRoom = message;
       store.lastStateAt = Date.now();
       refreshPlayerView();
