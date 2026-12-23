@@ -1,4 +1,4 @@
-import { createRandomPack } from "./questions.js?v=7";
+import { createRandomPack } from "./questions.js?v=9";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -328,6 +328,7 @@ export function createEngine(room, onChange) {
       const name = String(message.name || "").trim().slice(0, 24);
       if (!name) return notice(clientId, "Введите имя");
       let player = message.playerId ? room.players[message.playerId] : null;
+      if (!player) player = findPlayerByClient(room, clientId);
       if (player && player.clientId !== clientId && Date.now() - player.lastSeen < 12000) {
         return notice(clientId, "Этот игрок уже в комнате");
       }

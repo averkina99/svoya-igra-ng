@@ -1,6 +1,6 @@
 import mqtt from "https://esm.sh/mqtt@5.10.4";
 import QRCode from "https://esm.sh/qrcode@1.5.4";
-import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=7";
+import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=9";
 
 const app = document.querySelector("#app");
 const zoom = document.querySelector("#zoom");
@@ -9,7 +9,12 @@ const BROKERS = ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884
 
 const store = {
   client: null,
+  clients: [],
   connected: false,
+  lastStateAt: 0,
+  listenStartedAt: 0,
+  toast: "",
+  toastTimer: null,
   error: "",
   role: localStorage.getItem("si-role") || null,
   roomCode: params.get("room") || localStorage.getItem("si-room") || "",
@@ -49,8 +54,37 @@ function persistHost() {
 }
 
 function publish(kind, payload, retain = false) {
-  if (!store.client?.connected) return;
-  store.client.publish(topic(kind), JSON.stringify(payload), { qos: 1, retain });
+  const body = JSON.stringify(payload);
+  let sent = false;
+  for (const client of store.clients) {
+    if (!client?.connected) continue;
+    client.publish(topic(kind), body, { qos: 1, retain });
+    sent = true;
+  }
+  return sent;
+}
+
+function showToast(message) {
+  store.toast = message;
+  clearTimeout(store.toastTimer);
+  store.toastTimer = setTimeout(() => {
+    store.toast = "";
+    render();
+  }, 2500);
+  render();
+}
+
+function readSettingsInputs() {
+  return {
+    readSeconds: app.querySelector("#readSeconds")?.value,
+    buzzSeconds: app.querySelector("#buzzSeconds")?.value,
+    answerSeconds: app.querySelector("#answerSeconds")?.value,
+  };
+}
+
+function applyVisibleSettings() {
+  if (!app.querySelector("#readSeconds")) return;
+  store.engine.host({ type: "host:settings", ...readSettingsInputs() });
 }
 
 function refreshHostView() {
@@ -76,22 +110,16 @@ function refreshPlayerView() {
   render();
 }
 
-function connectBroker(index = 0) {
-  if (index >= BROKERS.length) {
-    store.error = "Нет связи. Проверьте интернет на телефонах.";
-    render();
-    return;
-  }
-  const client = mqtt.connect(BROKERS[index], {
+function connectBroker(url) {
+  const client = mqtt.connect(url, {
     clientId: `si-${store.clientId}-${Math.random().toString(16).slice(2, 6)}`,
     reconnectPeriod: 2000,
     connectTimeout: 8000,
   });
+  store.clients.push(client);
   store.client = client;
-  let opened = false;
   client.on("connect", () => {
-    opened = true;
-    store.connected = true;
+    store.connected = store.clients.some((item) => item.connected);
     store.error = "";
     if (store.role === "host") {
       client.subscribe(topic("cmd"), { qos: 1 });
@@ -117,18 +145,34 @@ function connectBroker(index = 0) {
     if (store.role === "host" && name === topic("cmd")) store.engine.handle(message);
     if (store.role === "player" && name === topic("state")) {
       store.publicRoom = message;
+      store.lastStateAt = Date.now();
       refreshPlayerView();
     }
   });
-  client.on("error", () => {
-    if (!opened) {
+  client.on("close", () => {
+    store.connected = store.clients.some((item) => item.connected);
+  });
+}
+
+function connectAll() {
+  store.clients.forEach((client) => {
+    try {
       client.end(true);
-      connectBroker(index + 1);
+    } catch {
+      // Ignore a broker that is already closed.
     }
   });
-  client.on("close", () => {
-    store.connected = false;
-  });
+  store.clients = [];
+  store.client = null;
+  store.connected = false;
+  store.listenStartedAt = Date.now();
+  BROKERS.forEach((url) => connectBroker(url));
+  setTimeout(() => {
+    if (!store.connected && store.role) {
+      store.error = "Нет связи. Проверьте интернет на телефонах.";
+      render();
+    }
+  }, 9000);
 }
 
 function watchConnection() {
@@ -136,8 +180,8 @@ function watchConnection() {
     if (document.visibilityState !== "visible") return;
     keepAwake();
     if (!store.role) return;
-    if (!store.client || store.client.disconnected) {
-      connectBroker();
+    if (!store.clients.some((client) => client.connected)) {
+      connectAll();
       return;
     }
     if (store.role === "player") {
@@ -166,6 +210,9 @@ function startPing() {
       } else {
         publish("cmd", { type: "player:ping", clientId: store.clientId });
       }
+    }
+    if (store.role === "player" && Date.now() - (store.lastStateAt || store.listenStartedAt || Date.now()) > 8000) {
+      connectAll();
     }
     if (store.role === "host" && store.room) refreshHostView();
   }, 4000);
@@ -205,10 +252,15 @@ function leaveRoom() {
   clearInterval(store.tickTimer);
   store.tickTimer = null;
   store.hostScreen = "play";
-  if (store.client) {
-    store.client.end(true);
-    store.client = null;
-  }
+  store.clients.forEach((client) => {
+    try {
+      client.end(true);
+    } catch {
+      // Ignore a broker that is already closed.
+    }
+  });
+  store.clients = [];
+  store.client = null;
   ["si-role", "si-room", "si-host", "si-player", "si-room-state"].forEach((key) => localStorage.removeItem(key));
   store.connected = false;
   store.error = "";
@@ -241,7 +293,7 @@ async function becomeHost() {
   store.engine = createEngine(store.room, refreshHostView);
   persistHost();
   store.state = hostState(store.room);
-  connectBroker();
+  connectAll();
   startPing();
   startTicker();
   keepAwake();
@@ -269,7 +321,7 @@ function becomePlayer(roomCode, name) {
     you: null,
     room: { code: store.roomCode, phase: "lobby", players: [] },
   };
-  connectBroker();
+  connectAll();
   startPing();
   startTicker();
   keepAwake();
@@ -414,6 +466,7 @@ function settingsHtml(settings) {
       <input id="answerSeconds" type="number" min="1" max="60" value="${settings.answerSeconds}" />
     </label>
     <button class="gold wide" data-action="saveSettings">Сохранить настройки</button>
+    ${store.toast ? `<p class="toast">${escapeHtml(store.toast)}</p>` : ""}
   </div>`;
 }
 
@@ -658,26 +711,28 @@ function playerFinal(room, you) {
 }
 
 function captureDraft() {
-  const active = document.activeElement;
-  if (!active || !app.contains(active) || !active.matches?.("input, textarea")) return null;
-  return {
-    id: active.id,
-    value: active.value,
-    start: active.selectionStart,
-    end: active.selectionEnd,
-  };
+  return [...app.querySelectorAll("input, textarea")].map((input) => ({
+    id: input.id,
+    value: input.value,
+    focused: document.activeElement === input,
+    start: input.selectionStart,
+    end: input.selectionEnd,
+  }));
 }
 
-function restoreDraft(draft) {
-  if (!draft?.id) return;
-  const input = document.getElementById(draft.id);
-  if (!input) return;
-  input.value = draft.value;
-  input.focus();
-  try {
-    input.setSelectionRange(draft.start, draft.end);
-  } catch {
-    // Number inputs do not support selection ranges.
+function restoreDraft(drafts) {
+  for (const draft of drafts || []) {
+    if (!draft.id) continue;
+    const input = document.getElementById(draft.id);
+    if (!input) continue;
+    input.value = draft.value;
+    if (!draft.focused) continue;
+    input.focus();
+    try {
+      input.setSelectionRange(draft.start, draft.end);
+    } catch {
+      // Number inputs do not support selection ranges.
+    }
   }
 }
 
@@ -694,7 +749,8 @@ function render() {
   const restart = store.state.role === "host" && !screen.includes('data-action="restart"')
     ? `<button class="cranberry wide" data-action="restart" style="margin-top:12px">Перезапустить игру</button>`
     : "";
-  app.innerHTML = `<button class="back" data-action="leave">${leaveLabel}</button>${screen}${restart}`;
+  const toast = store.toast && !screen.includes("Настройки сохранены") ? `<p class="toast">${escapeHtml(store.toast)}</p>` : "";
+  app.innerHTML = `<button class="back" data-action="leave">${leaveLabel}</button>${screen}${restart}${toast}`;
   bind();
   restoreDraft(draft);
 }
@@ -707,7 +763,15 @@ function bind() {
     const name = app.querySelector("#name").value.trim();
     send("player:join", { roomCode, name });
   });
-  app.querySelector("[data-action='start']")?.addEventListener("click", () => send("host:start"));
+  app.querySelector("[data-action='start']")?.addEventListener("click", () => {
+    try {
+      applyVisibleSettings();
+      send("host:start");
+    } catch (error) {
+      store.error = error.message;
+      render();
+    }
+  });
   app.querySelector("[data-action='restart']")?.addEventListener("click", () => {
     if (!confirm("Перезапустить игру? Счёт обнулится, вопросы будут новые.")) return;
     store.hostScreen = "play";
@@ -722,11 +786,8 @@ function bind() {
     render();
   });
   app.querySelector("[data-action='saveSettings']")?.addEventListener("click", () => {
-    send("host:settings", {
-      readSeconds: app.querySelector("#readSeconds").value,
-      buzzSeconds: app.querySelector("#buzzSeconds").value,
-      answerSeconds: app.querySelector("#answerSeconds").value,
-    });
+    send("host:settings", readSettingsInputs());
+    if (!store.error) showToast("Настройки сохранены");
   });
   app.querySelector("[data-action='nobody']")?.addEventListener("click", () => send("host:nobody"));
   app.querySelector("[data-action='closeAuction']")?.addEventListener("click", () => send("host:closeAuction"));
@@ -780,5 +841,8 @@ zoom.addEventListener("click", () => {
 watchConnection();
 render();
 
-if (store.role === "host" && store.hostToken && localStorage.getItem("si-room-state")) becomeHost();
+const roomFromLink = params.get("room");
+if (roomFromLink) {
+  if (store.playerName) becomePlayer(roomFromLink, store.playerName);
+} else if (store.role === "host" && store.hostToken && localStorage.getItem("si-room-state")) becomeHost();
 else if (store.role === "player" && store.roomCode && store.playerName) becomePlayer(store.roomCode, store.playerName);
