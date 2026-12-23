@@ -107,8 +107,25 @@ function makeQuestion(topic, value) {
   };
 }
 
+function markSpecials(cells) {
+  const spots = [];
+  for (let topic = 0; topic < cells.length; topic += 1) {
+    for (let value = 0; value < cells[topic].length; value += 1) spots.push([topic, value]);
+  }
+  for (let i = spots.length - 1; i > 0; i -= 1) {
+    const j = rand(0, i);
+    [spots[i], spots[j]] = [spots[j], spots[i]];
+  }
+  const [catA, catB, auctionA, auctionB] = spots;
+  cells[catA[0]][catA[1]].kind = "cat";
+  cells[catB[0]][catB[1]].kind = "cat";
+  cells[auctionA[0]][auctionA[1]].kind = "auction";
+  cells[auctionB[0]][auctionB[1]].kind = "auction";
+}
+
 export function createRandomPack() {
-  const cells = TOPICS.map((topic) => VALUES.map((value) => makeQuestion(topic, value)));
+  const cells = TOPICS.map((topic) => VALUES.map((value) => ({ ...makeQuestion(topic, value), kind: "normal" })));
+  markSpecials(cells);
   const finalNumber = rand(20, 70);
   return {
     topics: TOPICS,

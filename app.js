@@ -1,6 +1,6 @@
 import mqtt from "https://esm.sh/mqtt@5.10.4";
 import QRCode from "https://esm.sh/qrcode@1.5.4";
-import { createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js";
+import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=6";
 
 const app = document.querySelector("#app");
 const zoom = document.querySelector("#zoom");
@@ -59,7 +59,7 @@ function refreshHostView() {
   persistHost();
   publish("state", publicState(store.room), true);
   const active = document.activeElement;
-  if (active && active.closest?.(".settings")) return;
+  if (active && (active.closest?.(".settings") || active.matches?.("input"))) return;
   render();
 }
 
@@ -68,6 +68,7 @@ function refreshPlayerView() {
   store.state = playerState(store.publicRoom, store.clientId);
   const notice = store.publicRoom.notices?.[store.clientId];
   store.error = notice || "";
+  const active = document.activeElement;
   if (store.state.you) {
     store.playerId = store.state.you.id;
     localStorage.setItem("si-player", store.playerId);
@@ -75,6 +76,7 @@ function refreshPlayerView() {
     localStorage.setItem("si-room", store.publicRoom.code);
     localStorage.setItem("si-name", store.state.you.name);
   }
+  if (active && active.matches?.("input")) return;
   render();
 }
 
@@ -217,7 +219,7 @@ async function becomeHost() {
   store.room.qr = await QRCode.toDataURL(store.room.joinUrl, {
     margin: 1,
     width: 360,
-    color: { dark: "#163528", light: "#f4ead7" },
+    color: { dark: "#06145c", light: "#f7f1de" },
   });
   store.engine = createEngine(store.room, refreshHostView);
   persistHost();
@@ -332,14 +334,32 @@ function boardHtml(room, interactive) {
   return `<div class="board ${interactive ? "" : "readonly"}">${topics}${rows}</div>`;
 }
 
+function kindLabel(kind) {
+  if (kind === "cat") return "Кот в мешке";
+  if (kind === "auction") return "Вопрос со ставкой";
+  return "";
+}
+
 function currentQuestionHtml(current, { showAnswer = false } = {}) {
   if (!current) return "";
+  const special = kindLabel(current.kind);
+  const stake = current.stake && current.stake !== current.value ? ` · ставка ${current.stake}` : "";
   return `<section class="question">
-    <div class="kicker">${escapeHtml(current.topic)} · ${current.value}</div>
-    <p class="prompt">${escapeHtml(current.prompt)}</p>
+    <div class="kicker">${escapeHtml(current.topic)} · ${current.value}${stake}${special ? ` · ${special}` : ""}</div>
+    <p class="prompt">${escapeHtml(current.prompt || "")}</p>
     ${handoutHtml(current.handout)}
     ${showAnswer ? `<div class="answer-box">Ответ: ${escapeHtml(current.answer || "")}</div>` : ""}
   </section>`;
+}
+
+function bidsHtml(room, current, showAmount) {
+  return `<div class="bid-list">${room.players
+    .map((player) => {
+      const bid = current.bids?.[player.id];
+      const text = bid ? (showAmount ? String(bid.amount ?? bid) : "ставка сделана") : "ждём";
+      return `<div class="bid-row"><span>${escapeHtml(player.name)}</span><strong>${text}</strong></div>`;
+    })
+    .join("")}</div>`;
 }
 
 function homeScreen() {
@@ -430,15 +450,41 @@ function hostGame(state) {
     </section>`;
   }
 
+  if (room.phase === "cat_assign" && current) {
+    return `<section class="special">
+      <div class="brand">Пульт ведущего</div>
+      <h2>Кот в мешке</h2>
+      <p class="lead">${escapeHtml(current.topic)} · ${current.value}. Выберите, кто будет отвечать. Остальные не играют этот вопрос.</p>
+      <div class="stack">
+        ${room.players.map((player) => `<button class="gold wide" data-assign="${player.id}">${escapeHtml(player.name)} · ${player.score}</button>`).join("")}
+      </div>
+      ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}
+    </section>`;
+  }
+
+  if (room.phase === "auction" && current) {
+    const ready = Object.keys(current.bids || {}).length > 0;
+    return `<section class="special">
+      <div class="brand">Пульт ведущего</div>
+      <h2>Вопрос со ставкой</h2>
+      <p class="lead">${escapeHtml(current.topic)} · номинал ${current.value}. Игроки ставят на своих телефонах. Отвечает тот, кто поставил больше.</p>
+      ${bidsHtml(room, current, true)}
+      <button class="gold wide" data-action="closeAuction" ${ready ? "" : "disabled"}>Принять ставки</button>
+      ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}
+    </section>`;
+  }
+
   if (["preview", "open", "buzz", "answering", "reveal"].includes(room.phase) && current) {
+    const solo = room.players.find((player) => player.id === current.soloId);
     return `<section>
       <div class="brand">Пульт ведущего</div>
       ${room.phase === "open" ? timerHtml(current.deadline, "Кнопка через") : ""}
       ${room.phase === "buzz" ? timerHtml(current.deadline, "На кнопку") : ""}
       ${room.phase === "answering" ? timerHtml(current.deadline, "На ответ") : ""}
+      ${["open", "buzz"].includes(room.phase) ? `<button class="nobody wide" data-action="nobody">Никто не ответил</button>` : ""}
       ${currentQuestionHtml(current, { showAnswer: true })}
-      ${room.phase === "open" ? `<button class="ghost wide" data-action="nobody">Никто не ответил</button>` : ""}
-      ${room.phase === "buzz" ? `<div class="banner">Ждём первое нажатие</div><button class="ghost wide" data-action="nobody">Никто не ответил</button>` : ""}
+      ${solo ? `<div class="banner">Отвечает только ${escapeHtml(solo.name)}</div>` : ""}
+      ${room.phase === "buzz" ? `<div class="banner">Ждём первое нажатие</div>` : ""}
       ${
         room.phase === "answering"
           ? `<div class="banner">Отвечает ${escapeHtml(winner?.name || "игрок")}</div>
@@ -513,8 +559,26 @@ function playerGame(state) {
       ${boardHtml(room, false)}
       <div class="banner">Ждём следующий вопрос</div>
     </section>`;
+  } else if (room.phase === "cat_assign") {
+    body = `<section class="special">
+      <div class="brand">Кот в мешке</div>
+      <h2>${escapeHtml(current?.topic || "")} · ${current?.value || ""}</h2>
+      <p class="lead">Ведущий выбирает, кто будет отвечать на этот вопрос.</p>
+    </section>`;
+  } else if (room.phase === "auction" && current) {
+    const { min, max } = bidRange(you, current.value);
+    const mine = current.bids?.[you.id];
+    body = `<section class="special">
+      <div class="brand">Вопрос со ставкой</div>
+      <h2>${escapeHtml(current.topic)} · ${current.value}</h2>
+      <p class="lead">Поставьте от ${min} до ${max}. Отвечает игрок с самой большой ставкой.</p>
+      <input id="bid" type="number" min="${min}" max="${max}" value="${mine?.amount ?? min}" />
+      <button class="gold wide" data-action="bid" style="margin-top:12px">${mine ? "Изменить ставку" : "Сделать ставку"}</button>
+      ${bidsHtml(room, current, false)}
+    </section>`;
   } else if (current && ["open", "buzz", "answering", "reveal"].includes(room.phase)) {
-    const canBuzz = room.phase === "buzz" && !alreadyWrong;
+    const soloBlocked = Boolean(current.soloId && current.soloId !== you.id);
+    const canBuzz = room.phase === "buzz" && !alreadyWrong && !soloBlocked;
     body = `<section>
       ${room.phase === "open" ? timerHtml(current.deadline, "Кнопка через") : ""}
       ${room.phase === "buzz" ? timerHtml(current.deadline, "На кнопку") : ""}
@@ -529,7 +593,7 @@ function playerGame(state) {
       ${
         ["open", "buzz"].includes(room.phase)
           ? `<button class="buzzer" data-action="buzz" ${canBuzz ? "" : "disabled"}>${
-              alreadyWrong ? "Вы уже отвечали" : canBuzz ? "Отвечаю" : "Сначала прочитайте вопрос"
+              soloBlocked ? "Сейчас отвечает другой игрок" : alreadyWrong ? "Вы уже отвечали" : canBuzz ? "Отвечаю" : "Сначала прочитайте вопрос"
             }</button>`
           : ""
       }
@@ -601,6 +665,15 @@ function bind() {
     });
   });
   app.querySelector("[data-action='nobody']")?.addEventListener("click", () => send("host:nobody"));
+  app.querySelector("[data-action='closeAuction']")?.addEventListener("click", () => send("host:closeAuction"));
+  app.querySelector("[data-action='bid']")?.addEventListener("click", () => {
+    const amount = app.querySelector("#bid").value;
+    app.querySelector("#bid")?.blur();
+    send("player:bid", { amount });
+  });
+  app.querySelectorAll("[data-assign]").forEach((button) => {
+    button.addEventListener("click", () => send("host:assignCat", { playerId: button.dataset.assign }));
+  });
   app.querySelector("[data-action='correct']")?.addEventListener("click", () => send("host:judge", { correct: true }));
   app.querySelector("[data-action='wrong']")?.addEventListener("click", () => send("host:judge", { correct: false }));
   app.querySelector("[data-action='toBoard']")?.addEventListener("click", () => send("host:toBoard"));

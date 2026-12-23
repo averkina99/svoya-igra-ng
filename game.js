@@ -1,4 +1,4 @@
-import { createRandomPack } from "./questions.js";
+import { createRandomPack } from "./questions.js?v=6";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -22,6 +22,14 @@ export function clampSeconds(value, fallback) {
   const number = Math.floor(Number(value));
   if (!Number.isFinite(number)) return fallback;
   return Math.max(0, Math.min(60, number));
+}
+
+export function bidRange(player, face) {
+  const score = Number(player?.score) || 0;
+  const nominal = Number(face) || 0;
+  const max = Math.max(score, nominal);
+  const min = score > 0 && score < nominal ? score : nominal;
+  return { min, max };
 }
 
 export function ensureSettings(room) {
@@ -105,8 +113,20 @@ export function publicState(room) {
           winnerId: current.winnerId,
           wrongIds: current.wrongIds,
           deadline: current.deadline || null,
+          kind: current.kind || "normal",
+          stake: current.stake || current.value,
+          soloId: current.soloId || null,
+          bids: current.bids || {},
         }
-      : null,
+      : current
+        ? {
+            topic: current.topic,
+            value: current.value,
+            kind: current.kind || "normal",
+            opened: false,
+            bids: room.phase === "auction" ? current.bids || {} : {},
+          }
+        : null,
     final: room.final
       ? {
           prompt: showFinal ? room.final.prompt : null,
@@ -140,14 +160,18 @@ export function hostState(room) {
         ? {
             topic: room.current.topic,
             value: room.current.value,
-            prompt: room.current.prompt,
-            handout: room.current.handout,
+            prompt: room.current.opened ? room.current.prompt : null,
+            handout: room.current.opened ? room.current.handout : null,
             answer: room.current.answer,
             opened: room.current.opened,
             buzzersEnabled: room.current.buzzersEnabled,
             winnerId: room.current.winnerId,
             wrongIds: room.current.wrongIds,
             deadline: room.current.deadline || null,
+            kind: room.current.kind || "normal",
+            stake: room.current.stake || room.current.value,
+            soloId: room.current.soloId || null,
+            bids: room.current.bids || {},
           }
         : null,
       final: room.final
@@ -189,17 +213,19 @@ function applyJudge(room, correct, onChange) {
   const player = room.players[current.winnerId];
   if (!player) return;
 
+  const stake = current.stake || current.value;
   if (correct) {
-    player.score += current.value;
+    player.score += stake;
     closeCell(room);
     onChange();
     return;
   }
 
-  player.score -= current.value;
+  player.score -= stake;
   current.wrongIds.push(player.id);
   current.winnerId = null;
-  const canBuzz = Object.values(room.players).some((item) => !current.wrongIds.includes(item.id));
+  const solo = Boolean(current.soloId);
+  const canBuzz = !solo && Object.values(room.players).some((item) => !current.wrongIds.includes(item.id));
   if (canBuzz) {
     room.phase = "buzz";
     current.buzzersEnabled = true;
@@ -246,6 +272,15 @@ export function createEngine(room, onChange) {
     clearTimer();
     const wait = Math.max(0, (room.current?.deadline || Date.now()) - Date.now());
     timer = setTimeout(openBuzzers, wait);
+  };
+
+  const beginQuestion = (settings) => {
+    room.current.opened = true;
+    room.current.buzzersEnabled = settings.readSeconds === 0;
+    room.current.deadline = Date.now() + (settings.readSeconds === 0 ? settings.buzzSeconds : settings.readSeconds) * 1000;
+    room.phase = settings.readSeconds === 0 ? "buzz" : "open";
+    if (room.phase === "buzz") startBuzzTimer();
+    else startReadTimer();
   };
 
   const startBuzzTimer = () => {
@@ -314,8 +349,19 @@ export function createEngine(room, onChange) {
     if (!player) return notice(clientId, "Сначала войдите в комнату");
     player.lastSeen = Date.now();
 
+    if (message.type === "player:bid") {
+      if (room.phase !== "auction" || !room.current) return notice(clientId, "Сейчас нельзя сделать ставку");
+      const { min, max } = bidRange(player, room.current.value);
+      const amount = Math.floor(Number(message.amount) || 0);
+      if (amount < min || amount > max) return notice(clientId, `Ставка от ${min} до ${max}`);
+      room.current.bids[player.id] = { amount, at: Date.now() };
+      onChange();
+      return;
+    }
+
     if (message.type === "player:buzz") {
       if (room.phase !== "buzz" || !room.current?.buzzersEnabled) return notice(clientId, "Кнопка ещё закрыта");
+      if (room.current.soloId && room.current.soloId !== player.id) return notice(clientId, "Сейчас отвечает другой игрок");
       if (room.current.wrongIds.includes(player.id)) return notice(clientId, "Вы уже отвечали на этот вопрос");
       if (room.current.winnerId) return;
       room.current.winnerId = player.id;
@@ -372,18 +418,50 @@ export function createEngine(room, onChange) {
         valueIndex,
         topic: cell.topic,
         value: cell.value,
+        stake: cell.value,
+        kind: cell.kind || "normal",
         prompt: cell.prompt,
         answer: cell.answer,
         handout: cell.handout,
-        opened: true,
-        buzzersEnabled: settings.readSeconds === 0,
+        opened: false,
+        buzzersEnabled: false,
         winnerId: null,
+        soloId: null,
+        bids: {},
         wrongIds: [],
-        deadline: Date.now() + (settings.readSeconds === 0 ? settings.buzzSeconds : settings.readSeconds) * 1000,
+        deadline: null,
       };
-      room.phase = settings.readSeconds === 0 ? "buzz" : "open";
-      if (room.phase === "buzz") startBuzzTimer();
-      else startReadTimer();
+      if (room.current.kind === "cat") {
+        room.phase = "cat_assign";
+        onChange();
+        return;
+      }
+      if (room.current.kind === "auction") {
+        room.phase = "auction";
+        onChange();
+        return;
+      }
+      beginQuestion(settings);
+      onChange();
+      return;
+    }
+    if (message.type === "host:assignCat") {
+      if (room.phase !== "cat_assign" || !room.current) throw new Error("Сейчас нет кота в мешке");
+      const player = room.players[message.playerId];
+      if (!player) throw new Error("Игрок не найден");
+      room.current.soloId = player.id;
+      beginQuestion(ensureSettings(room));
+      onChange();
+      return;
+    }
+    if (message.type === "host:closeAuction") {
+      if (room.phase !== "auction" || !room.current) throw new Error("Сейчас нет вопроса со ставкой");
+      const bids = Object.entries(room.current.bids);
+      if (!bids.length) throw new Error("Нужна хотя бы одна ставка");
+      bids.sort((a, b) => b[1].amount - a[1].amount || a[1].at - b[1].at);
+      room.current.soloId = bids[0][0];
+      room.current.stake = bids[0][1].amount;
+      beginQuestion(ensureSettings(room));
       onChange();
       return;
     }
