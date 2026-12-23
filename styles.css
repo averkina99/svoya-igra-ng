@@ -104,7 +104,7 @@ h1, h2, h3, .brand, .code, .cell, .topic {
 .row { display: flex; gap: 10px; flex-wrap: wrap; }
 .spread { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
 
-button, .btn, input {
+button, .btn, input, select {
   font: inherit;
 }
 
@@ -144,7 +144,7 @@ button.back {
   box-shadow: inset 0 0 0 1.5px rgba(247, 241, 222, 0.45);
 }
 
-input {
+input, select {
   width: 100%;
   border: 0;
   border-radius: 12px;
@@ -356,8 +356,21 @@ h3 { margin: 16px 0 0; }
 }
 .adjust button { padding: 8px 10px; min-width: 42px; }
 
+body.board-mode #app {
+  width: min(1100px, 100%);
+  padding-top: 28px;
+}
+body.board-mode .board-screen .prompt { font-size: clamp(28px, 5vw, 46px); }
+body.board-mode .topic { min-height: 84px; font-size: 16px; }
+body.board-mode .cell { min-height: 72px; font-size: 32px; }
+body.board-mode .timer { font-size: 28px; }
+body.board-mode .player { font-size: 20px; }
+body.board-mode button.back { opacity: 0.7; }
+
 @media (max-width: 420px) {
   .topic { font-size: 10px; min-height: 58px; }
   .prompt { font-size: 21px; }
   .cell { font-size: 18px; min-height: 48px; }
+  body.board-mode .topic { font-size: 11px; min-height: 62px; }
+  body.board-mode .cell { font-size: 20px; min-height: 52px; }
 }

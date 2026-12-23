@@ -1,6 +1,6 @@
 import mqtt from "https://esm.sh/mqtt@5.10.4";
 import QRCode from "https://esm.sh/qrcode@1.5.4";
-import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=11";
+import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=12";
 
 const app = document.querySelector("#app");
 const zoom = document.querySelector("#zoom");
@@ -30,6 +30,10 @@ const store = {
   tickTimer: null,
   hostScreen: "play",
   burstTimers: [],
+  lastCueSeq: 0,
+  cuePrimed: false,
+  audioReady: false,
+  audioCtx: null,
 };
 
 localStorage.setItem("si-client", store.clientId);
@@ -43,6 +47,12 @@ function joinUrl(code) {
   url.search = "";
   url.hash = "";
   url.searchParams.set("room", code);
+  return url.toString();
+}
+
+function boardUrl(code) {
+  const url = new URL(joinUrl(code));
+  url.searchParams.set("board", "1");
   return url.toString();
 }
 
@@ -80,6 +90,7 @@ function readSettingsInputs() {
     readSeconds: app.querySelector("#readSeconds")?.value,
     buzzSeconds: app.querySelector("#buzzSeconds")?.value,
     answerSeconds: app.querySelector("#answerSeconds")?.value,
+    soundTarget: app.querySelector("#soundTarget")?.value,
   };
 }
 
@@ -121,6 +132,113 @@ function refreshPlayerView() {
     localStorage.setItem("si-room", store.publicRoom.code);
     localStorage.setItem("si-name", store.state.you.name);
   }
+  maybePlayCue(store.publicRoom);
+  render();
+}
+
+function soundTargetOf(room) {
+  return room?.settings?.soundTarget === "board" ? "board" : "players";
+}
+
+function shouldPlaySound(room) {
+  const target = soundTargetOf(room);
+  if (store.role === "board") return target === "board";
+  if (store.role === "player") return target === "players";
+  return false;
+}
+
+function unlockAudio() {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return;
+  if (!store.audioCtx) store.audioCtx = new Ctx();
+  if (store.audioCtx.state === "suspended") store.audioCtx.resume();
+  store.audioReady = true;
+}
+
+function tone(freq, start, duration, type = "sine", gain = 0.16) {
+  const ctx = store.audioCtx;
+  if (!ctx) return;
+  const osc = ctx.createOscillator();
+  const amp = ctx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, ctx.currentTime + start);
+  amp.gain.setValueAtTime(gain, ctx.currentTime + start);
+  amp.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + start + duration);
+  osc.connect(amp);
+  amp.connect(ctx.destination);
+  osc.start(ctx.currentTime + start);
+  osc.stop(ctx.currentTime + start + duration);
+}
+
+function playCue(type) {
+  if (!store.audioReady || !store.audioCtx) return;
+  if (type === "start") {
+    tone(392, 0, 0.18, "triangle", 0.14);
+    tone(523, 0.16, 0.18, "triangle", 0.14);
+    tone(659, 0.32, 0.28, "triangle", 0.16);
+    return;
+  }
+  if (type === "open") {
+    tone(440, 0, 0.12, "sine", 0.12);
+    tone(554, 0.1, 0.18, "sine", 0.12);
+    return;
+  }
+  if (type === "buzzers") {
+    tone(784, 0, 0.1, "square", 0.08);
+    tone(784, 0.14, 0.12, "square", 0.08);
+    return;
+  }
+  if (type === "buzz") {
+    tone(880, 0, 0.16, "square", 0.1);
+    return;
+  }
+  if (type === "correct") {
+    tone(523, 0, 0.12, "triangle", 0.14);
+    tone(784, 0.12, 0.22, "triangle", 0.16);
+    return;
+  }
+  if (type === "wrong" || type === "time") {
+    tone(196, 0, 0.28, "sawtooth", 0.1);
+    tone(147, 0.12, 0.28, "sawtooth", 0.1);
+    return;
+  }
+  if (type === "cat") {
+    tone(330, 0, 0.12, "triangle", 0.12);
+    tone(247, 0.12, 0.18, "triangle", 0.12);
+    return;
+  }
+  if (type === "auction") {
+    tone(349, 0, 0.1, "square", 0.08);
+    tone(440, 0.1, 0.1, "square", 0.08);
+    tone(523, 0.2, 0.16, "square", 0.08);
+  }
+}
+
+function maybePlayCue(room) {
+  const seq = Number(room?.cue?.seq) || 0;
+  if (!store.cuePrimed) {
+    store.cuePrimed = true;
+    store.lastCueSeq = seq;
+    return;
+  }
+  if (!seq || seq === store.lastCueSeq) return;
+  store.lastCueSeq = seq;
+  if (!shouldPlaySound(room)) return;
+  playCue(room.cue.type);
+}
+
+function soundUnlockHtml(room) {
+  if (!shouldPlaySound(room) || store.audioReady) return "";
+  return `<button class="gold wide" data-action="unlockSound" style="margin:12px 0">Включить звук</button>`;
+}
+
+function refreshBoardView() {
+  if (!store.publicRoom) return;
+  store.state = { type: "state", role: "board", room: store.publicRoom };
+  store.error = "";
+  localStorage.setItem("si-role", "board");
+  localStorage.setItem("si-room", store.publicRoom.code);
+  maybePlayCue(store.publicRoom);
   render();
 }
 
@@ -146,6 +264,8 @@ function connectBroker(url) {
         playerId: store.playerId || undefined,
         name: store.playerName,
       });
+    } else if (store.role === "board") {
+      client.subscribe(topic("state"), { qos: 1 });
     }
     render();
   });
@@ -157,13 +277,14 @@ function connectBroker(url) {
       return;
     }
     if (store.role === "host" && name === topic("cmd")) store.engine.handle(message);
-    if (store.role === "player" && name === topic("state")) {
+    if ((store.role === "player" || store.role === "board") && name === topic("state")) {
       const incomingAt = Number(message.updatedAt) || 0;
       const currentAt = Number(store.publicRoom?.updatedAt) || 0;
       if (incomingAt && currentAt && incomingAt < currentAt) return;
       store.publicRoom = message;
       store.lastStateAt = Date.now();
-      refreshPlayerView();
+      if (store.role === "board") refreshBoardView();
+      else refreshPlayerView();
     }
   });
   client.on("close", () => {
@@ -228,7 +349,7 @@ function startPing() {
         publish("cmd", { type: "player:ping", clientId: store.clientId });
       }
     }
-    if (store.role === "player" && !store.clients.some((client) => client.connected)) {
+    if ((store.role === "player" || store.role === "board") && !store.clients.some((client) => client.connected)) {
       connectAll();
     }
     if (store.role === "host" && store.room) publishHostState();
@@ -281,6 +402,7 @@ function leaveRoom() {
   store.clients = [];
   store.client = null;
   ["si-role", "si-room", "si-host", "si-player", "si-room-state"].forEach((key) => localStorage.removeItem(key));
+  document.body.classList.remove("board-mode");
   store.connected = false;
   store.error = "";
   store.role = null;
@@ -291,6 +413,8 @@ function leaveRoom() {
   store.engine = null;
   store.publicRoom = null;
   store.state = null;
+  store.lastCueSeq = 0;
+  store.cuePrimed = false;
   history.replaceState({}, "", location.pathname);
   render();
 }
@@ -304,7 +428,13 @@ async function becomeHost() {
   store.hostScreen = "play";
   store.roomCode = store.room.code;
   store.room.joinUrl = joinUrl(store.room.code);
+  store.room.boardUrl = boardUrl(store.room.code);
   store.room.qr = await QRCode.toDataURL(store.room.joinUrl, {
+    margin: 1,
+    width: 360,
+    color: { dark: "#06145c", light: "#f7f1de" },
+  });
+  store.room.boardQr = await QRCode.toDataURL(store.room.boardUrl, {
     margin: 1,
     width: 360,
     color: { dark: "#06145c", light: "#f7f1de" },
@@ -347,6 +477,25 @@ function becomePlayer(roomCode, name) {
   render();
 }
 
+function becomeBoard(roomCode) {
+  store.role = "board";
+  store.roomCode = String(roomCode || "").trim().toUpperCase();
+  if (!store.roomCode) {
+    store.error = "Введите код комнаты";
+    render();
+    return;
+  }
+  store.state = { type: "state", role: "board", room: { code: store.roomCode, phase: "lobby", players: [], topics: [], values: [], cells: [] } };
+  localStorage.setItem("si-role", "board");
+  localStorage.setItem("si-room", store.roomCode);
+  document.body.classList.add("board-mode");
+  connectAll();
+  startPing();
+  startTicker();
+  keepAwake();
+  render();
+}
+
 function send(type, payload = {}) {
   store.error = "";
   if (type === "host:create") {
@@ -355,6 +504,10 @@ function send(type, payload = {}) {
   }
   if (type === "player:join") {
     becomePlayer(payload.roomCode, payload.name);
+    return;
+  }
+  if (type === "board:open") {
+    becomeBoard(payload.roomCode);
     return;
   }
   if (store.role === "host") {
@@ -468,6 +621,7 @@ function homeScreen() {
       <input id="room" maxlength="4" placeholder="Код комнаты" value="${roomPrefill}" />
       <input id="name" maxlength="24" placeholder="Ваше имя" value="${escapeHtml(store.playerName)}" />
       <button class="wide" data-action="join">Я игрок</button>
+      <button class="ghost wide" data-action="board">Открыть табло</button>
     </div>
     ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}
   </section>`;
@@ -484,17 +638,23 @@ function settingsHtml(settings) {
     <label>Секунд на ответ
       <input id="answerSeconds" type="number" min="1" max="60" value="${settings.answerSeconds}" />
     </label>
+    <label>Куда выводить звук
+      <select id="soundTarget">
+        <option value="players" ${settings.soundTarget === "board" ? "" : "selected"}>Игрокам на телефоны</option>
+        <option value="board" ${settings.soundTarget === "board" ? "selected" : ""}>На общее табло</option>
+      </select>
+    </label>
     <button class="gold wide" data-action="saveSettings">Сохранить настройки</button>
     ${store.toast ? `<p class="toast">${escapeHtml(store.toast)}</p>` : ""}
   </div>`;
 }
 
 function hostCabinet(room) {
-  const settings = room.settings || { readSeconds: 5, buzzSeconds: 15, answerSeconds: 10 };
+  const settings = room.settings || { readSeconds: 5, buzzSeconds: 15, answerSeconds: 10, soundTarget: "players" };
   return `<section class="lobby-card">
     <div class="brand">Кабинет ведущего</div>
     <h2>Настройки</h2>
-    <p class="lead">Вопрос появляется сразу. Кнопка ответа включается после времени на чтение.</p>
+    <p class="lead">Вопрос появляется сразу. Кнопка ответа включается после времени на чтение. Звук можно отдать игрокам или общему табло.</p>
     ${settingsHtml(settings)}
     ${room.phase !== "lobby" ? `<button class="ghost wide" data-action="closeCabinet" style="margin-top:12px">Вернуться к игре</button>` : ""}
     <button class="cranberry wide" data-action="restart" style="margin-top:12px">Перезапустить игру</button>
@@ -503,13 +663,17 @@ function hostCabinet(room) {
 }
 
 function hostLobby(room) {
-  const settings = room.settings || { readSeconds: 5, buzzSeconds: 15, answerSeconds: 10 };
+  const settings = room.settings || { readSeconds: 5, buzzSeconds: 15, answerSeconds: 10, soundTarget: "players" };
   return `<section class="lobby-card">
     <div class="brand">Кабинет ведущего</div>
     <div class="code">${escapeHtml(room.code)}</div>
     <p class="muted" style="text-align:center">Игроки открывают ссылку или QR-код. Эту страницу не закрывайте.</p>
     ${room.qr ? `<img class="qr" src="${room.qr}" alt="QR-код комнаты" />` : ""}
     <p class="muted" style="text-align:center; word-break:break-all">${escapeHtml(room.joinUrl)}</p>
+    <h3>Общее табло</h3>
+    <p class="muted" style="text-align:center">Откройте эту ссылку на отдельном телефоне и положите его экраном вверх.</p>
+    ${room.boardQr ? `<img class="qr" src="${room.boardQr}" alt="QR-код табло" />` : ""}
+    <p class="muted" style="text-align:center; word-break:break-all">${escapeHtml(room.boardUrl || "")}</p>
     ${playersHtml(room.players)}
     <h3>Настройки</h3>
     ${settingsHtml(settings)}
@@ -640,6 +804,95 @@ function hostFinal(room) {
   </section>`;
 }
 
+function boardGame(state) {
+  const room = state.room || {};
+  const current = room.current;
+  const winner = room.players?.find((player) => player.id === current?.winnerId);
+  const solo = room.players?.find((player) => player.id === current?.soloId);
+  const unlock = soundUnlockHtml(room);
+
+  if (!room.topics?.length) {
+    return `<section class="lobby-card board-screen">
+      <div class="brand">Общее табло</div>
+      <h2>Комната ${escapeHtml(room.code || store.roomCode)}</h2>
+      <p class="lead">Подключаемся к игре…</p>
+      ${unlock}
+      ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}
+    </section>`;
+  }
+
+  if (room.phase === "lobby") {
+    return `<section class="lobby-card board-screen">
+      <div class="brand">Общее табло</div>
+      <div class="code">${escapeHtml(room.code)}</div>
+      <p class="lead">Ждём ведущего. Игроки входят по своей ссылке.</p>
+      ${unlock}
+      ${playersHtml(room.players || [])}
+    </section>`;
+  }
+
+  if (room.phase === "board") {
+    return `<section class="panel board-screen">
+      <div class="brand">Общее табло</div>
+      <h2>Своя игра</h2>
+      ${unlock}
+      ${boardHtml(room, false)}
+      ${playersHtml(room.players || [])}
+    </section>`;
+  }
+
+  if (room.phase === "cat_assign" && current) {
+    return `<section class="special board-screen">
+      <div class="brand">Общее табло</div>
+      <h2>Кот в мешке</h2>
+      <p class="lead">${escapeHtml(current.topic)} · ${current.value}. Ведущий выбирает, кто будет отвечать.</p>
+      ${unlock}
+      ${playersHtml(room.players || [])}
+    </section>`;
+  }
+
+  if (room.phase === "auction" && current) {
+    return `<section class="special board-screen">
+      <div class="brand">Общее табло</div>
+      <h2>Вопрос со ставкой</h2>
+      <p class="lead">${escapeHtml(current.topic)} · номинал ${current.value}. Игроки делают ставки.</p>
+      ${unlock}
+      ${bidsHtml(room, current, false)}
+      ${playersHtml(room.players || [])}
+    </section>`;
+  }
+
+  if (current && ["open", "buzz", "answering", "reveal"].includes(room.phase)) {
+    return `<section class="board-screen">
+      <div class="brand">Общее табло</div>
+      ${unlock}
+      ${room.phase === "open" ? timerHtml(current.deadline, "Кнопка через") : ""}
+      ${room.phase === "buzz" ? timerHtml(current.deadline, "На кнопку") : ""}
+      ${room.phase === "answering" ? timerHtml(current.deadline, "На ответ") : ""}
+      ${currentQuestionHtml(current, { showAnswer: room.phase === "reveal" })}
+      ${solo ? `<div class="banner">Отвечает только ${escapeHtml(solo.name)}</div>` : ""}
+      ${room.phase === "buzz" ? `<div class="banner">Ждём первое нажатие</div>` : ""}
+      ${room.phase === "answering" ? `<div class="banner">Отвечает ${escapeHtml(winner?.name || "игрок")}</div>` : ""}
+      ${room.phase === "reveal" ? `<div class="banner">Ответ: ${escapeHtml(current.answer || "")}</div>` : ""}
+      ${playersHtml(room.players || [])}
+    </section>`;
+  }
+
+  if (room.phase.startsWith("final") || room.phase === "done") {
+    const final = room.final || {};
+    return `<section class="panel board-screen">
+      <div class="brand">Общее табло</div>
+      <h2>${room.phase === "done" ? "Итоги" : "Финальный вопрос"}</h2>
+      ${unlock}
+      ${room.phase === "final_wager" ? `<p class="lead">Игроки делают ставки.</p>` : `<p class="prompt">${escapeHtml(final.prompt || "")}</p>${handoutHtml(final.handout)}`}
+      ${room.phase === "done" && final.answer ? `<div class="answer-box">Ответ: ${escapeHtml(final.answer)}</div>` : ""}
+      ${playersHtml(room.players || [])}
+    </section>`;
+  }
+
+  return `<section class="lobby-card board-screen"><div class="brand">Общее табло</div><p class="lead">Ждём ведущего.</p>${unlock}</section>`;
+}
+
 function playerGame(state) {
   if (!state.you) {
     return `<section class="lobby-card"><div class="brand">Вход</div><p class="lead">Подключаемся к комнате…</p>${
@@ -702,7 +955,7 @@ function playerGame(state) {
     body = playerFinal(room, you);
   }
 
-  return `${body}<div class="scorebar"><span>${escapeHtml(you.name)}</span><strong>${you.score}</strong></div>
+  return `${soundUnlockHtml(room)}${body}<div class="scorebar"><span>${escapeHtml(you.name)}</span><strong>${you.score}</strong></div>
     ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}`;
 }
 
@@ -730,7 +983,7 @@ function playerFinal(room, you) {
 }
 
 function captureDraft() {
-  return [...app.querySelectorAll("input, textarea")].map((input) => ({
+  return [...app.querySelectorAll("input, textarea, select")].map((input) => ({
     id: input.id,
     value: input.value,
     focused: document.activeElement === input,
@@ -763,8 +1016,8 @@ function render() {
     restoreDraft(draft);
     return;
   }
-  const screen = store.state.role === "host" ? hostGame(store.state) : playerGame(store.state);
-  const leaveLabel = store.state.role === "player" ? "Выйти" : "Назад";
+  const screen = store.state.role === "host" ? hostGame(store.state) : store.state.role === "board" ? boardGame(store.state) : playerGame(store.state);
+  const leaveLabel = store.state.role === "player" ? "Выйти" : store.state.role === "board" ? "Закрыть табло" : "Назад";
   const restart = store.state.role === "host" && !screen.includes('data-action="restart"')
     ? `<button class="cranberry wide" data-action="restart" style="margin-top:12px">Перезапустить игру</button>`
     : "";
@@ -780,7 +1033,17 @@ function bind() {
   app.querySelector("[data-action='join']")?.addEventListener("click", () => {
     const roomCode = app.querySelector("#room").value.trim();
     const name = app.querySelector("#name").value.trim();
+    unlockAudio();
     send("player:join", { roomCode, name });
+  });
+  app.querySelector("[data-action='board']")?.addEventListener("click", () => {
+    const roomCode = app.querySelector("#room").value.trim();
+    unlockAudio();
+    send("board:open", { roomCode });
+  });
+  app.querySelector("[data-action='unlockSound']")?.addEventListener("click", () => {
+    unlockAudio();
+    render();
   });
   app.querySelector("[data-action='start']")?.addEventListener("click", () => {
     try {
@@ -858,10 +1121,16 @@ zoom.addEventListener("click", () => {
 });
 
 watchConnection();
+document.addEventListener("pointerdown", () => {
+  if (store.role === "player" || store.role === "board") unlockAudio();
+}, { passive: true });
 render();
 
 const roomFromLink = params.get("room");
-if (roomFromLink) {
+const boardFromLink = params.get("board") === "1";
+if (roomFromLink && boardFromLink) becomeBoard(roomFromLink);
+else if (roomFromLink) {
   if (store.playerName) becomePlayer(roomFromLink, store.playerName);
-} else if (store.role === "host" && store.hostToken && localStorage.getItem("si-room-state")) becomeHost();
+} else if (store.role === "board" && store.roomCode) becomeBoard(store.roomCode);
+else if (store.role === "host" && store.hostToken && localStorage.getItem("si-room-state")) becomeHost();
 else if (store.role === "player" && store.roomCode && store.playerName) becomePlayer(store.roomCode, store.playerName);

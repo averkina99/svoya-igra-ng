@@ -1,4 +1,4 @@
-import { createRandomPack } from "./questions.js?v=11";
+import { createRandomPack } from "./questions.js?v=12";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS = {
   readSeconds: 5,
   buzzSeconds: 15,
   answerSeconds: 10,
+  soundTarget: "players",
 };
 
 export function clampSeconds(value, fallback) {
@@ -37,8 +38,14 @@ export function ensureSettings(room) {
     readSeconds: clampSeconds(room.settings?.readSeconds, DEFAULT_SETTINGS.readSeconds),
     buzzSeconds: clampSeconds(room.settings?.buzzSeconds, DEFAULT_SETTINGS.buzzSeconds),
     answerSeconds: clampSeconds(room.settings?.answerSeconds, DEFAULT_SETTINGS.answerSeconds),
+    soundTarget: room.settings?.soundTarget === "board" ? "board" : "players",
   };
   return room.settings;
+}
+
+function pushCue(room, type) {
+  room.cueSeq = (room.cueSeq || 0) + 1;
+  room.cue = { seq: room.cueSeq, type };
 }
 
 export function createRoom(code) {
@@ -53,6 +60,8 @@ export function createRoom(code) {
     final: null,
     notices: {},
     settings: { ...DEFAULT_SETTINGS },
+    cue: null,
+    cueSeq: 0,
     rev: 0,
     updatedAt: 0,
     joinUrl: "",
@@ -105,6 +114,7 @@ export function publicState(room) {
     players: playersList(room),
     notices: room.notices,
     settings: ensureSettings(room),
+    cue: room.cue || null,
     current: opened
       ? {
           topic: current.topic,
@@ -155,6 +165,8 @@ export function hostState(room) {
       phase: room.phase,
       joinUrl: room.joinUrl,
       qr: room.qr,
+      boardUrl: room.boardUrl,
+      boardQr: room.boardQr,
       topics: room.pack.topics,
       values: room.pack.values,
       cells: room.pack.cells.map((row) => row.map(cellPublic)),
@@ -220,12 +232,14 @@ function applyJudge(room, correct, onChange) {
   const stake = current.stake || current.value;
   if (correct) {
     player.score += stake;
+    pushCue(room, "correct");
     closeCell(room);
     onChange();
     return;
   }
 
   player.score -= stake;
+  pushCue(room, "wrong");
   current.wrongIds.push(player.id);
   current.winnerId = null;
   const solo = Boolean(current.soloId);
@@ -268,6 +282,7 @@ export function createEngine(room, onChange) {
     room.current.buzzersEnabled = true;
     room.phase = "buzz";
     room.current.deadline = Date.now() + ensureSettings(room).buzzSeconds * 1000;
+    pushCue(room, "buzzers");
     startBuzzTimer();
     onChange();
   };
@@ -283,6 +298,7 @@ export function createEngine(room, onChange) {
     room.current.buzzersEnabled = settings.readSeconds === 0;
     room.current.deadline = Date.now() + (settings.readSeconds === 0 ? settings.buzzSeconds : settings.readSeconds) * 1000;
     room.phase = settings.readSeconds === 0 ? "buzz" : "open";
+    pushCue(room, settings.readSeconds === 0 ? "buzzers" : "open");
     if (room.phase === "buzz") startBuzzTimer();
     else startReadTimer();
   };
@@ -295,6 +311,7 @@ export function createEngine(room, onChange) {
       room.phase = "reveal";
       room.current.buzzersEnabled = false;
       room.current.deadline = null;
+      pushCue(room, "time");
       onChange();
     }, wait);
   };
@@ -369,6 +386,7 @@ export function createEngine(room, onChange) {
       room.current.winnerId = player.id;
       room.current.buzzersEnabled = false;
       room.phase = "answering";
+      pushCue(room, "buzz");
       room.current.deadline = Date.now() + ensureSettings(room).answerSeconds * 1000;
       startAnswerTimer();
       onChange();
@@ -396,6 +414,7 @@ export function createEngine(room, onChange) {
     if (message.type === "host:start") {
       if (!Object.keys(room.players).length) throw new Error("Нужен хотя бы один игрок");
       room.phase = "board";
+      pushCue(room, "start");
       onChange();
       return;
     }
@@ -416,6 +435,7 @@ export function createEngine(room, onChange) {
         readSeconds: clampSeconds(message.readSeconds, DEFAULT_SETTINGS.readSeconds),
         buzzSeconds: clampSeconds(message.buzzSeconds, DEFAULT_SETTINGS.buzzSeconds),
         answerSeconds: clampSeconds(message.answerSeconds, DEFAULT_SETTINGS.answerSeconds),
+        soundTarget: message.soundTarget === "board" ? "board" : "players",
       };
       onChange();
       return;
@@ -447,11 +467,13 @@ export function createEngine(room, onChange) {
       };
       if (room.current.kind === "cat") {
         room.phase = "cat_assign";
+        pushCue(room, "cat");
         onChange();
         return;
       }
       if (room.current.kind === "auction") {
         room.phase = "auction";
+        pushCue(room, "auction");
         onChange();
         return;
       }
@@ -485,6 +507,7 @@ export function createEngine(room, onChange) {
       room.phase = "reveal";
       room.current.buzzersEnabled = false;
       room.current.deadline = null;
+      pushCue(room, "time");
       onChange();
       return;
     }
