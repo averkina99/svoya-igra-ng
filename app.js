@@ -1,6 +1,6 @@
 import mqtt from "https://esm.sh/mqtt@5.10.4";
 import QRCode from "https://esm.sh/qrcode@1.5.4";
-import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=23";
+import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=24";
 
 const app = document.querySelector("#app");
 const zoom = document.querySelector("#zoom");
@@ -44,6 +44,8 @@ const store = {
   renderQueued: false,
   lastPointerActionAt: 0,
   pendingCmd: null,
+  pressTimer: null,
+  readSyncAt: 0,
 };
 
 localStorage.setItem("si-client", store.clientId);
@@ -568,14 +570,42 @@ function timerHtml(deadline, label) {
   return `<div class="timer" data-deadline="${deadline}" data-label="${escapeHtml(label)}">${escapeHtml(label)}: ${remainingSeconds(deadline)} сек</div>`;
 }
 
+function armPressWatch() {
+  store.pressing = true;
+  clearTimeout(store.pressTimer);
+  store.pressTimer = setTimeout(() => {
+    store.pressing = false;
+    flushQueuedRender();
+  }, 900);
+}
+
+function releasePress() {
+  store.pressing = false;
+  clearTimeout(store.pressTimer);
+  flushQueuedRender();
+}
+
 function startTicker() {
   clearInterval(store.tickTimer);
   store.tickTimer = setInterval(() => {
     document.querySelectorAll("[data-deadline]").forEach((node) => {
-      const left = remainingSeconds(Number(node.dataset.deadline));
+      const deadline = Number(node.dataset.deadline);
+      const left = remainingSeconds(deadline);
       node.textContent = `${node.dataset.label}: ${left} сек`;
+      if (store.role !== "player" || left > 0) return;
+      const room = store.state?.room;
+      if (room?.phase !== "open" || room.current?.soloId) return;
+      const btn = document.querySelector('[data-action="buzz"]');
+      if (btn?.disabled) {
+        btn.disabled = false;
+        btn.textContent = "Отвечаю";
+      }
+      if (Date.now() - store.readSyncAt > 250) {
+        store.readSyncAt = Date.now();
+        requestFreshState();
+      }
     });
-  }, 250);
+  }, 100);
 }
 
 function leaveRoom() {
@@ -1219,7 +1249,8 @@ function playerGame(state) {
     } else {
       const solo = Boolean(current.soloId);
       const soloBlocked = Boolean(current.soloId && current.soloId !== you.id);
-      const canBuzz = room.phase === "buzz" && !alreadyWrong && !soloBlocked && !solo;
+      const readDone = room.phase === "open" && current.deadline && Date.now() >= current.deadline;
+      const canBuzz = (room.phase === "buzz" || readDone) && !alreadyWrong && !soloBlocked && !solo;
       body = `<section>
         ${room.phase === "open" ? timerHtml(current.deadline, solo ? "Чтение" : "Кнопка через") : ""}
         ${room.phase === "buzz" ? timerHtml(current.deadline, "На кнопку") : ""}
@@ -1372,21 +1403,19 @@ function render() {
 }
 
 function onAppPointerDown() {
-  store.pressing = true;
+  armPressWatch();
 }
 
 function onAppPointerUp(event) {
-  store.pressing = false;
   if (event.pointerType && event.pointerType !== "mouse") {
     onAppAction(event);
     store.lastPointerActionAt = Date.now();
   }
-  flushQueuedRender();
+  releasePress();
 }
 
 function onAppPointerCancel() {
-  store.pressing = false;
-  flushQueuedRender();
+  releasePress();
 }
 
 function onAppClick(event) {
@@ -1430,8 +1459,14 @@ function onAppAction(event) {
     return;
   }
   const actionEl = event.target.closest("[data-action]");
-  if (!actionEl || actionEl.disabled) return;
+  if (!actionEl) return;
   const action = actionEl.dataset.action;
+  if (actionEl.disabled) {
+    const deadline = Number(document.querySelector("[data-deadline]")?.dataset.deadline || 0);
+    const readOver = action === "buzz" && deadline && Date.now() >= deadline;
+    if (!readOver) return;
+    actionEl.disabled = false;
+  }
   if (action === "leave") leaveRoom();
   else if (action === "host") send("host:create");
   else if (action === "join") {
@@ -1501,16 +1536,14 @@ zoom.addEventListener("click", () => {
 
 watchConnection();
 document.addEventListener("pointerdown", () => {
-  store.pressing = true;
+  armPressWatch();
   if (store.role === "player" || store.role === "board") unlockAudio();
 }, { passive: true });
 document.addEventListener("pointerup", () => {
-  store.pressing = false;
-  flushQueuedRender();
+  releasePress();
 }, { passive: true });
 document.addEventListener("pointercancel", () => {
-  store.pressing = false;
-  flushQueuedRender();
+  releasePress();
 }, { passive: true });
 render();
 

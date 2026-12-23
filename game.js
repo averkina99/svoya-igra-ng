@@ -1,4 +1,4 @@
-import { createRandomPack } from "./questions.js?v=23";
+import { createRandomPack } from "./questions.js?v=24";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -283,14 +283,7 @@ export function createEngine(room, onChange) {
   const startAnswerTimer = () => {
     clearTimer();
     const wait = Math.max(0, (room.current?.deadline || Date.now()) - Date.now());
-    timer = setTimeout(() => {
-      if (room.phase !== "answering" || !room.current) return;
-      applyJudge(room, false, () => {
-        clearTimer();
-        onChange();
-      });
-      if (room.phase === "buzz") startBuzzTimer();
-    }, wait);
+    timer = setTimeout(expireAnswer, wait);
   };
 
   const startSoloAnswer = () => {
@@ -341,17 +334,35 @@ export function createEngine(room, onChange) {
     else startReadTimer();
   };
 
+  const expireBuzz = () => {
+    if (room.phase !== "buzz" || !room.current) return;
+    room.phase = "reveal";
+    room.current.buzzersEnabled = false;
+    room.current.deadline = null;
+    pushCue(room, "time");
+    onChange();
+  };
+
+  const expireAnswer = () => {
+    if (room.phase !== "answering" || !room.current) return;
+    applyJudge(room, false, () => {
+      clearTimer();
+      onChange();
+    });
+    if (room.phase === "buzz") startBuzzTimer();
+  };
+
+  const tickDeadlines = () => {
+    if (!room.current?.deadline || Date.now() < room.current.deadline) return;
+    if (room.phase === "open") openBuzzers();
+    else if (room.phase === "buzz") expireBuzz();
+    else if (room.phase === "answering") expireAnswer();
+  };
+
   const startBuzzTimer = () => {
     clearTimer();
     const wait = Math.max(0, (room.current?.deadline || Date.now()) - Date.now());
-    timer = setTimeout(() => {
-      if (room.phase !== "buzz" || !room.current) return;
-      room.phase = "reveal";
-      room.current.buzzersEnabled = false;
-      room.current.deadline = null;
-      pushCue(room, "time");
-      onChange();
-    }, wait);
+    timer = setTimeout(expireBuzz, wait);
   };
 
   const resumeTimers = () => {
@@ -377,6 +388,7 @@ export function createEngine(room, onChange) {
     if (message.type === "player:ping" || message.type === "player:sync") {
       const player = findPlayerByClient(room, clientId);
       if (player) player.lastSeen = Date.now();
+      tickDeadlines();
       return;
     }
 
@@ -438,6 +450,10 @@ export function createEngine(room, onChange) {
     }
 
     if (message.type === "player:buzz") {
+      tickDeadlines();
+      if (room.phase === "open" && room.current && !room.current.soloId && room.current.deadline && Date.now() >= room.current.deadline - 250) {
+        openBuzzers();
+      }
       if (room.phase !== "buzz" || !room.current?.buzzersEnabled) return;
       if (room.current.soloId && room.current.soloId !== player.id) return;
       if (room.current.wrongIds.includes(player.id)) return;
@@ -638,5 +654,6 @@ export function createEngine(room, onChange) {
   };
 
   resumeTimers();
+  setInterval(tickDeadlines, 100);
   return { handle, host };
 }
