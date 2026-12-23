@@ -1,6 +1,6 @@
 import mqtt from "https://esm.sh/mqtt@5.10.4";
 import QRCode from "https://esm.sh/qrcode@1.5.4";
-import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=21";
+import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=22";
 
 const app = document.querySelector("#app");
 const zoom = document.querySelector("#zoom");
@@ -37,6 +37,9 @@ const store = {
   audioCtx: null,
   boardQr: "",
   boardQrCode: "",
+  viewSignature: "",
+  rooms: {},
+  appClickBound: false,
 };
 
 localStorage.setItem("si-client", store.clientId);
@@ -102,11 +105,29 @@ function applyVisibleSettings() {
   store.engine.host({ type: "host:settings", ...readSettingsInputs() });
 }
 
+function publishRoomCard(closed = false) {
+  if (!store.room?.code) return;
+  const topicName = `svoya-ng/rooms/${store.room.code}`;
+  const body = closed
+    ? ""
+    : JSON.stringify({
+        code: store.room.code,
+        phase: store.room.closed ? "closed" : store.room.phase,
+        players: Object.keys(store.room.players || {}).length,
+        updatedAt: Date.now(),
+      });
+  for (const client of store.clients) {
+    if (!client?.connected) continue;
+    client.publish(topicName, body, { qos: 1, retain: true });
+  }
+}
+
 function publishHostState() {
   if (!store.room) return;
   store.room.rev = (store.room.rev || 0) + 1;
   store.room.updatedAt = Date.now();
   publish("state", publicState(store.room), true);
+  publishRoomCard(Boolean(store.room.closed));
 }
 
 function burstHostState() {
@@ -266,8 +287,24 @@ function maybePlayCue(room) {
 }
 
 function soundUnlockHtml(room) {
+  if (store.role === "board") return "";
   if (!shouldPlaySound(room) || store.audioReady) return "";
   return `<button class="gold wide" data-action="unlockSound" style="margin:12px 0">Включить звук</button>`;
+}
+
+function chooserName(room) {
+  return room.players?.find((player) => player.id === room.chooserId)?.name || "";
+}
+
+function chooserBanner(room, you) {
+  const name = chooserName(room);
+  if (!name) return "";
+  if (you && you.id === room.chooserId) return `<div class="banner">Вы выбираете вопрос</div>`;
+  return `<div class="banner">Вопрос выбирает ${escapeHtml(name)}</div>`;
+}
+
+function closedScreen(code) {
+  return `<section class="lobby-card"><div class="brand">Комната закрыта</div><p class="lead">Комната ${escapeHtml(code || "")} больше не открыта.</p></section>`;
 }
 
 async function ensureBoardQr(code) {
@@ -346,10 +383,26 @@ function connectBroker(url) {
       });
     } else if (store.role === "board") {
       client.subscribe(topic("state"), { qos: 1 });
+    } else if (store.role === "rooms") {
+      client.subscribe("svoya-ng/rooms/+", { qos: 1 });
     }
     render();
   });
   client.on("message", (name, raw) => {
+    if (store.role === "rooms" && name.startsWith("svoya-ng/rooms/")) {
+      const code = name.slice("svoya-ng/rooms/".length);
+      if (!raw || !String(raw)) {
+        delete store.rooms[code];
+      } else {
+        try {
+          store.rooms[code] = JSON.parse(String(raw));
+        } catch {
+          delete store.rooms[code];
+        }
+      }
+      render();
+      return;
+    }
     let message;
     try {
       message = JSON.parse(String(raw));
@@ -446,6 +499,7 @@ function wakeRoom() {
   }
   requestFreshState();
   if (store.role === "host" && store.room) refreshHostView();
+  if (store.role === "board" && store.publicRoom?.settings?.soundTarget === "board") unlockAudio();
 }
 
 function watchConnection() {
@@ -501,6 +555,7 @@ function leaveRoom() {
   store.burstTimers.forEach((timer) => clearTimeout(timer));
   store.burstTimers = [];
   store.hostScreen = "play";
+  if (store.role === "host") publishRoomCard(true);
   store.clients.forEach((client) => {
     try {
       client.end(true);
@@ -514,6 +569,8 @@ function leaveRoom() {
   document.body.classList.remove("board-mode", "board-started");
   store.boardQr = "";
   store.boardQrCode = "";
+  store.viewSignature = "";
+  store.rooms = {};
   store.connected = false;
   store.error = "";
   store.role = null;
@@ -601,6 +658,16 @@ function becomePlayer(roomCode, name) {
   render();
 }
 
+function becomeRooms() {
+  store.role = "rooms";
+  store.roomCode = "";
+  store.state = { type: "state", role: "rooms" };
+  store.rooms = {};
+  connectAll();
+  startTicker();
+  render();
+}
+
 function becomeBoard(roomCode) {
   store.role = "board";
   store.roomCode = String(roomCode || "").trim().toUpperCase();
@@ -617,6 +684,7 @@ function becomeBoard(roomCode) {
   startPing();
   startTicker();
   keepAwake();
+  unlockAudio();
   render();
   ensureBoardQr(store.roomCode);
 }
@@ -635,6 +703,22 @@ function send(type, payload = {}) {
     becomeBoard(payload.roomCode);
     return;
   }
+  if (type === "rooms:open") {
+    becomeRooms();
+    return;
+  }
+  if (type === "room:close") {
+    const code = String(payload.code || "").trim().toUpperCase();
+    if (!code) return;
+    for (const client of store.clients) {
+      if (!client?.connected) continue;
+      client.publish(`svoya-ng/${code}/cmd`, JSON.stringify({ type: "room:close" }), { qos: 1 });
+      client.publish(`svoya-ng/rooms/${code}`, "", { qos: 1, retain: true });
+    }
+    delete store.rooms[code];
+    render();
+    return;
+  }
   if (store.role === "host") {
     try {
       store.engine.host({ type, ...payload });
@@ -645,7 +729,11 @@ function send(type, payload = {}) {
     return;
   }
   if (store.role === "player") {
-    publish("cmd", { type, clientId: store.clientId, playerId: store.playerId, ...payload });
+    const sent = publish("cmd", { type, clientId: store.clientId, playerId: store.playerId, ...payload });
+    if (!sent) {
+      store.error = "Нет связи. Нажатие не ушло.";
+      render();
+    }
   }
 }
 
@@ -748,6 +836,7 @@ function homeScreen() {
       <input id="name" maxlength="24" placeholder="Ваше имя" value="${escapeHtml(store.playerName)}" />
       <button class="wide" data-action="join">Я игрок</button>
       <button class="ghost wide" data-action="board">Открыть табло</button>
+      <button class="ghost wide" data-action="rooms">Список комнат</button>
     </div>
     ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}
   </section>`;
@@ -775,17 +864,47 @@ function settingsHtml(settings) {
   </div>`;
 }
 
+function roomsScreen() {
+  const rooms = Object.values(store.rooms)
+    .filter((room) => room?.code)
+    .sort((a, b) => String(a.code).localeCompare(String(b.code)));
+  return `<section class="lobby-card">
+    <div class="brand">Комнаты</div>
+    <h2>Список комнат</h2>
+    <p class="lead">Здесь видны открытые комнаты. Любую можно закрыть.</p>
+    <div class="players">
+      ${
+        rooms.length
+          ? rooms
+              .map(
+                (room) => `<div class="player">
+                  <div><strong>${escapeHtml(room.code)}</strong><br /><small>${escapeHtml(room.phase || "lobby")} · игроков: ${Number(room.players) || 0}</small></div>
+                  <button class="cranberry" data-close-room="${escapeHtml(room.code)}">Закрыть</button>
+                </div>`
+              )
+              .join("")
+          : `<p class="lead">Открытых комнат пока нет.</p>`
+      }
+    </div>
+    ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}
+  </section>`;
+}
+
 function hostCabinet(room) {
   const settings = room.settings || { readSeconds: 5, buzzSeconds: 15, answerSeconds: 10, soundTarget: "players" };
   return `<section class="lobby-card">
     <div class="brand">Кабинет ведущего</div>
     <h2>Настройки</h2>
-    <p class="lead">Вопрос появляется сразу. Кнопка ответа включается после времени на чтение. Звук можно отдать игрокам или общему табло.</p>
+    <p class="lead">Настройки можно менять во время игры. Звук включается здесь: игрокам или на общее табло.</p>
     ${settingsHtml(settings)}
     ${room.phase !== "lobby" ? `<button class="ghost wide" data-action="closeCabinet" style="margin-top:12px">Вернуться к игре</button>` : ""}
     <button class="cranberry wide" data-action="restart" style="margin-top:12px">Перезапустить игру</button>
     ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}
   </section>`;
+}
+
+function hostSettingsButton() {
+  return `<button class="ghost wide" data-action="cabinet" style="margin:12px 0">Настройки</button>`;
 }
 
 function hostLobby(room) {
@@ -823,6 +942,7 @@ function hostGame(state) {
   const current = room.current;
   const winner = room.players.find((player) => player.id === current?.winnerId);
 
+  if (room.closed || room.phase === "closed") return closedScreen(room.code);
   if (store.hostScreen === "cabinet" && room.phase !== "lobby") return hostCabinet(room);
 
   if (room.phase === "board") {
@@ -830,7 +950,8 @@ function hostGame(state) {
     return `<section class="panel">
       <div class="brand">Пульт ведущего</div>
       <h2>Табло</h2>
-      <button class="ghost wide" data-action="cabinet" style="margin:12px 0">Кабинет ведущего</button>
+      ${hostSettingsButton()}
+      ${chooserBanner(room)}
       ${boardHtml(room, true)}
       ${playersHtml(room.players, true)}
       ${done ? `<button class="gold wide" data-action="final">Открыть финал</button>` : ""}
@@ -843,6 +964,7 @@ function hostGame(state) {
     return `<section class="special">
       <div class="brand">Пульт ведущего</div>
       <h2>Кот в мешке</h2>
+      ${hostSettingsButton()}
       <p class="lead">${escapeHtml(current.topic)} · ${current.value}. Выберите, кто будет отвечать. Остальные не играют этот вопрос.</p>
       <div class="stack">
         ${room.players.map((player) => `<button class="gold wide" data-assign="${player.id}">${escapeHtml(player.name)} · ${player.score}</button>`).join("")}
@@ -856,6 +978,7 @@ function hostGame(state) {
     return `<section class="special">
       <div class="brand">Пульт ведущего</div>
       <h2>Вопрос со ставкой</h2>
+      ${hostSettingsButton()}
       <p class="lead">${escapeHtml(current.topic)} · номинал ${current.value}. Игроки ставят на своих телефонах. Отвечает тот, кто поставил больше.</p>
       ${bidsHtml(room, current, true)}
       <button class="gold wide" data-action="closeAuction" ${ready ? "" : "disabled"}>Принять ставки</button>
@@ -867,7 +990,8 @@ function hostGame(state) {
     const solo = room.players.find((player) => player.id === current.soloId);
     return `<section>
       <div class="brand">Пульт ведущего</div>
-      ${room.phase === "open" ? timerHtml(current.deadline, "Кнопка через") : ""}
+      ${hostSettingsButton()}
+      ${room.phase === "open" ? timerHtml(current.deadline, current.soloId ? "Чтение" : "Кнопка через") : ""}
       ${room.phase === "buzz" ? timerHtml(current.deadline, "На кнопку") : ""}
       ${room.phase === "answering" ? timerHtml(current.deadline, "На ответ") : ""}
       ${["open", "buzz"].includes(room.phase) ? `<button class="nobody wide" data-action="nobody">Никто не ответил</button>` : ""}
@@ -897,6 +1021,7 @@ function hostFinal(room) {
   const final = room.final;
   return `<section class="panel">
     <div class="brand">Финал</div>
+    ${hostSettingsButton()}
     <h2>${room.phase === "done" ? "Итоги" : "Финальный вопрос"}</h2>
     ${room.phase !== "final_wager" ? `<p class="prompt">${escapeHtml(final.prompt)}</p>${handoutHtml(final.handout)}<div class="answer-box">Ответ: ${escapeHtml(final.answer)}</div>` : `<p class="lead">Игроки делают ставки. Вопрос откроется после этого.</p>`}
     <div class="players">
@@ -935,14 +1060,13 @@ function boardGame(state) {
   const current = room.current;
   const winner = room.players?.find((player) => player.id === current?.winnerId);
   const solo = room.players?.find((player) => player.id === current?.soloId);
-  const unlock = soundUnlockHtml(room);
+  if (room.closed || room.phase === "closed") return closedScreen(room.code);
 
   if (!room.topics?.length) {
     return `<section class="lobby-card board-screen">
       <div class="brand">Общее табло</div>
       ${boardJoinHtml(room, false)}
       <p class="lead">Подключаемся к игре…</p>
-      ${unlock}
       ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}
     </section>`;
   }
@@ -952,7 +1076,6 @@ function boardGame(state) {
       <div class="brand">Общее табло</div>
       ${boardJoinHtml(room, false)}
       <p class="lead">Ждём ведущего. Игроки входят по QR или коду комнаты.</p>
-      ${unlock}
       ${playersHtml(room.players || [])}
     </section>`;
   }
@@ -961,7 +1084,7 @@ function boardGame(state) {
     return `<section class="panel board-screen">
       <div class="brand">Общее табло</div>
       <h2>Своя игра</h2>
-      ${unlock}
+      ${chooserBanner(room)}
       ${boardHtml(room, false)}
       ${playersHtml(room.players || [])}
     </section>`;
@@ -972,7 +1095,6 @@ function boardGame(state) {
       <div class="brand">Общее табло</div>
       <h2>Кот в мешке</h2>
       <p class="lead">${escapeHtml(current.topic)} · ${current.value}. Ведущий выбирает, кто будет отвечать.</p>
-      ${unlock}
       ${playersHtml(room.players || [])}
     </section>`;
   }
@@ -982,7 +1104,6 @@ function boardGame(state) {
       <div class="brand">Общее табло</div>
       <h2>Вопрос со ставкой</h2>
       <p class="lead">${escapeHtml(current.topic)} · номинал ${current.value}. Игроки делают ставки.</p>
-      ${unlock}
       ${bidsHtml(room, current, false)}
       ${playersHtml(room.players || [])}
     </section>`;
@@ -991,8 +1112,7 @@ function boardGame(state) {
   if (current && ["open", "buzz", "answering", "reveal"].includes(room.phase)) {
     return `<section class="board-screen">
       <div class="brand">Общее табло</div>
-      ${unlock}
-      ${room.phase === "open" ? timerHtml(current.deadline, "Кнопка через") : ""}
+      ${room.phase === "open" ? timerHtml(current.deadline, current.soloId ? "Чтение" : "Кнопка через") : ""}
       ${room.phase === "buzz" ? timerHtml(current.deadline, "На кнопку") : ""}
       ${room.phase === "answering" ? timerHtml(current.deadline, "На ответ") : ""}
       ${currentQuestionHtml(current, { showAnswer: room.phase === "reveal" })}
@@ -1009,17 +1129,17 @@ function boardGame(state) {
     return `<section class="panel board-screen">
       <div class="brand">Общее табло</div>
       <h2>${room.phase === "done" ? "Итоги" : "Финальный вопрос"}</h2>
-      ${unlock}
       ${room.phase === "final_wager" ? `<p class="lead">Игроки делают ставки.</p>` : `<p class="prompt">${escapeHtml(final.prompt || "")}</p>${handoutHtml(final.handout)}`}
       ${room.phase === "done" && final.answer ? `<div class="answer-box">Ответ: ${escapeHtml(final.answer)}</div>` : ""}
       ${playersHtml(room.players || [])}
     </section>`;
   }
 
-  return `<section class="lobby-card board-screen"><div class="brand">Общее табло</div>${boardJoinHtml(room, false)}<p class="lead">Ждём ведущего.</p>${unlock}</section>`;
+  return `<section class="lobby-card board-screen"><div class="brand">Общее табло</div>${boardJoinHtml(room, false)}<p class="lead">Ждём ведущего.</p></section>`;
 }
 
 function playerGame(state) {
+  if (state.room?.closed || state.room?.phase === "closed") return closedScreen(state.room?.code);
   if (!state.you) {
     return `<section class="lobby-card"><div class="brand">Вход</div><p class="lead">Подключаемся к комнате…</p>${
       store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""
@@ -1033,10 +1153,12 @@ function playerGame(state) {
   let body = "";
   if (room.phase === "lobby") body = playerLobby(room, you);
   else if (room.phase === "board") {
+    const canPick = !room.chooserId || room.chooserId === you.id;
     body = `<section class="panel">
       <div class="brand">Табло</div>
-      ${boardHtml(room, false)}
-      <div class="banner">Ждём следующий вопрос</div>
+      ${chooserBanner(room, you)}
+      ${boardHtml(room, canPick)}
+      <div class="banner">${canPick ? "Выберите вопрос" : "Ждём следующий вопрос"}</div>
     </section>`;
   } else if (room.phase === "cat_assign") {
     body = `<section class="special">
@@ -1062,13 +1184,19 @@ function playerGame(state) {
         <p class="lead">Вопрос открывается…</p>
       </section>`;
     } else {
+      const solo = Boolean(current.soloId);
       const soloBlocked = Boolean(current.soloId && current.soloId !== you.id);
-      const canBuzz = room.phase === "buzz" && !alreadyWrong && !soloBlocked;
+      const canBuzz = room.phase === "buzz" && !alreadyWrong && !soloBlocked && !solo;
       body = `<section>
-        ${room.phase === "open" ? timerHtml(current.deadline, "Кнопка через") : ""}
+        ${room.phase === "open" ? timerHtml(current.deadline, solo ? "Чтение" : "Кнопка через") : ""}
         ${room.phase === "buzz" ? timerHtml(current.deadline, "На кнопку") : ""}
         ${room.phase === "answering" ? timerHtml(current.deadline, "На ответ") : ""}
         ${currentQuestionHtml(current, { showAnswer: room.phase === "reveal" })}
+        ${
+          room.phase === "open" && solo
+            ? `<div class="banner">${soloBlocked ? "Сейчас отвечает другой игрок" : "После чтения начнётся время на ответ"}</div>`
+            : ""
+        }
         ${
           room.phase === "answering"
             ? `<div class="banner">${current.winnerId === you.id ? "Отвечайте вслух" : `Отвечает ${escapeHtml(winner?.name || "игрок")}`}</div>`
@@ -1076,7 +1204,7 @@ function playerGame(state) {
         }
         ${room.phase === "reveal" ? `<div class="banner">Ответ: ${escapeHtml(current.answer || "")}</div>` : ""}
         ${
-          ["open", "buzz"].includes(room.phase)
+          ["open", "buzz"].includes(room.phase) && !solo
             ? `<button class="buzzer" data-action="buzz" ${canBuzz ? "" : "disabled"}>${
                 soloBlocked ? "Сейчас отвечает другой игрок" : alreadyWrong ? "Вы уже отвечали" : canBuzz ? "Отвечаю" : "Сначала прочитайте вопрос"
               }</button>`
@@ -1145,11 +1273,42 @@ function restoreDraft(drafts) {
   }
 }
 
+function viewSignature() {
+  const room = store.state?.room || store.publicRoom || {};
+  return JSON.stringify({
+    role: store.state?.role || store.role,
+    hostScreen: store.hostScreen,
+    error: store.error,
+    toast: store.toast,
+    audioReady: store.audioReady,
+    boardQr: store.boardQr,
+    phase: room.phase,
+    closed: room.closed,
+    chooserId: room.chooserId,
+    current: room.current,
+    cells: room.cells,
+    players: room.players,
+    settings: room.settings,
+    final: room.final,
+    you: store.state?.you?.id || null,
+    rooms: store.role === "rooms" ? store.rooms : null,
+  });
+}
+
 function render() {
+  const signature = viewSignature();
+  if (signature === store.viewSignature && app.innerHTML) return;
+  store.viewSignature = signature;
   const draft = captureDraft();
   if (!store.state) {
     document.body.classList.remove("board-started");
     app.innerHTML = homeScreen();
+    bind();
+    restoreDraft(draft);
+    return;
+  }
+  if (store.state.role === "rooms") {
+    app.innerHTML = `<button class="back" data-action="leave">Назад</button>${roomsScreen()}`;
     bind();
     restoreDraft(draft);
     return;
@@ -1168,25 +1327,58 @@ function render() {
   restoreDraft(draft);
 }
 
-function bind() {
-  app.querySelector("[data-action='leave']")?.addEventListener("click", () => leaveRoom());
-  app.querySelector("[data-action='host']")?.addEventListener("click", () => send("host:create"));
-  app.querySelector("[data-action='join']")?.addEventListener("click", () => {
-    const roomCode = app.querySelector("#room").value.trim();
-    const name = app.querySelector("#name").value.trim();
+function onAppClick(event) {
+  const closeRoom = event.target.closest("[data-close-room]");
+  if (closeRoom) {
+    send("room:close", { code: closeRoom.dataset.closeRoom });
+    return;
+  }
+  const assign = event.target.closest("[data-assign]");
+  if (assign) {
+    send("host:assignCat", { playerId: assign.dataset.assign });
+    return;
+  }
+  const topicButton = event.target.closest("[data-topic]");
+  if (topicButton && !topicButton.disabled) {
+    const payload = { topicIndex: topicButton.dataset.topic, valueIndex: topicButton.dataset.value };
+    if (store.role === "player") send("player:select", payload);
+    else send("host:select", payload);
+    return;
+  }
+  const adjust = event.target.closest("[data-adjust]");
+  if (adjust) {
+    send("host:adjust", { playerId: adjust.dataset.adjust, delta: Number(adjust.dataset.delta) });
+    return;
+  }
+  const finalJudge = event.target.closest("[data-final]");
+  if (finalJudge) {
+    send("host:judgeFinal", { playerId: finalJudge.dataset.final, correct: finalJudge.dataset.correct === "1" });
+    return;
+  }
+  const zoomButton = event.target.closest("[data-zoom]");
+  if (zoomButton) {
+    zoom.hidden = false;
+    zoom.classList.remove("hidden");
+    zoom.innerHTML = `<img src="${zoomButton.dataset.zoom}" alt="${zoomButton.dataset.alt}" />`;
+    return;
+  }
+  const actionEl = event.target.closest("[data-action]");
+  if (!actionEl || actionEl.disabled) return;
+  const action = actionEl.dataset.action;
+  if (action === "leave") leaveRoom();
+  else if (action === "host") send("host:create");
+  else if (action === "join") {
     unlockAudio();
-    send("player:join", { roomCode, name });
-  });
-  app.querySelector("[data-action='board']")?.addEventListener("click", () => {
-    const roomCode = app.querySelector("#room").value.trim();
+    send("player:join", { roomCode: app.querySelector("#room").value.trim(), name: app.querySelector("#name").value.trim() });
+  } else if (action === "board") {
     unlockAudio();
-    send("board:open", { roomCode });
-  });
-  app.querySelector("[data-action='unlockSound']")?.addEventListener("click", () => {
+    send("board:open", { roomCode: app.querySelector("#room").value.trim() });
+  } else if (action === "rooms") send("rooms:open");
+  else if (action === "unlockSound") {
     unlockAudio();
+    store.viewSignature = "";
     render();
-  });
-  app.querySelector("[data-action='start']")?.addEventListener("click", () => {
+  } else if (action === "start") {
     try {
       applyVisibleSettings();
       send("host:start");
@@ -1194,65 +1386,41 @@ function bind() {
       store.error = error.message;
       render();
     }
-  });
-  app.querySelector("[data-action='restart']")?.addEventListener("click", () => {
+  } else if (action === "restart") {
     if (!confirm("Перезапустить игру? Счёт обнулится, вопросы будут новые.")) return;
     store.hostScreen = "play";
     send("host:restart");
-  });
-  app.querySelector("[data-action='cabinet']")?.addEventListener("click", () => {
+  } else if (action === "cabinet") {
     store.hostScreen = "cabinet";
+    store.viewSignature = "";
     render();
-  });
-  app.querySelector("[data-action='closeCabinet']")?.addEventListener("click", () => {
+  } else if (action === "closeCabinet") {
     store.hostScreen = "play";
+    store.viewSignature = "";
     render();
-  });
-  app.querySelector("[data-action='saveSettings']")?.addEventListener("click", () => {
+  } else if (action === "saveSettings") {
     send("host:settings", readSettingsInputs());
     if (!store.error) showToast("Настройки сохранены");
-  });
-  app.querySelector("[data-action='nobody']")?.addEventListener("click", () => send("host:nobody"));
-  app.querySelector("[data-action='closeAuction']")?.addEventListener("click", () => send("host:closeAuction"));
-  app.querySelector("[data-action='bid']")?.addEventListener("click", () => {
-    const amount = app.querySelector("#bid").value;
+  } else if (action === "nobody") send("host:nobody");
+  else if (action === "closeAuction") send("host:closeAuction");
+  else if (action === "bid") {
+    const amount = app.querySelector("#bid")?.value;
     app.querySelector("#bid")?.blur();
     send("player:bid", { amount });
-  });
-  app.querySelectorAll("[data-assign]").forEach((button) => {
-    button.addEventListener("click", () => send("host:assignCat", { playerId: button.dataset.assign }));
-  });
-  app.querySelector("[data-action='correct']")?.addEventListener("click", () => send("host:judge", { correct: true }));
-  app.querySelector("[data-action='wrong']")?.addEventListener("click", () => send("host:judge", { correct: false }));
-  app.querySelector("[data-action='toBoard']")?.addEventListener("click", () => send("host:toBoard"));
-  app.querySelector("[data-action='final']")?.addEventListener("click", () => send("host:final"));
-  app.querySelector("[data-action='openFinal']")?.addEventListener("click", () => send("host:openFinal"));
-  app.querySelector("[data-action='buzz']")?.addEventListener("click", () => send("player:buzz"));
-  app.querySelector("[data-action='wager']")?.addEventListener("click", () => {
-    send("player:wager", { amount: app.querySelector("#wager").value });
-  });
-  app.querySelector("[data-action='finalAnswer']")?.addEventListener("click", () => {
-    send("player:finalAnswer", { text: app.querySelector("#finalAnswer").value });
-  });
+  } else if (action === "correct") send("host:judge", { correct: true });
+  else if (action === "wrong") send("host:judge", { correct: false });
+  else if (action === "toBoard") send("host:toBoard");
+  else if (action === "final") send("host:final");
+  else if (action === "openFinal") send("host:openFinal");
+  else if (action === "buzz") send("player:buzz");
+  else if (action === "wager") send("player:wager", { amount: app.querySelector("#wager")?.value });
+  else if (action === "finalAnswer") send("player:finalAnswer", { text: app.querySelector("#finalAnswer")?.value });
+}
 
-  app.querySelectorAll("[data-topic]").forEach((button) => {
-    button.addEventListener("click", () => {
-      send("host:select", { topicIndex: button.dataset.topic, valueIndex: button.dataset.value });
-    });
-  });
-  app.querySelectorAll("[data-adjust]").forEach((button) => {
-    button.addEventListener("click", () => send("host:adjust", { playerId: button.dataset.adjust, delta: Number(button.dataset.delta) }));
-  });
-  app.querySelectorAll("[data-final]").forEach((button) => {
-    button.addEventListener("click", () => send("host:judgeFinal", { playerId: button.dataset.final, correct: button.dataset.correct === "1" }));
-  });
-  app.querySelectorAll("[data-zoom]").forEach((button) => {
-    button.addEventListener("click", () => {
-      zoom.hidden = false;
-      zoom.classList.remove("hidden");
-      zoom.innerHTML = `<img src="${button.dataset.zoom}" alt="${button.dataset.alt}" />`;
-    });
-  });
+function bind() {
+  if (store.appClickBound) return;
+  store.appClickBound = true;
+  app.addEventListener("click", onAppClick);
 }
 
 zoom.addEventListener("click", () => {

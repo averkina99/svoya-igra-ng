@@ -1,4 +1,4 @@
-import { createRandomPack } from "./questions.js?v=21";
+import { createRandomPack } from "./questions.js?v=22";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -66,7 +66,15 @@ export function createRoom(code) {
     updatedAt: 0,
     joinUrl: "",
     qr: "",
+    chooserId: null,
+    closed: false,
   };
+}
+
+export function lowestScoreChooser(room) {
+  const players = Object.values(room.players || {});
+  if (!players.length) return null;
+  return players.reduce((best, player) => (player.score < best.score ? player : best)).id;
 }
 
 function playersList(room) {
@@ -115,6 +123,8 @@ export function publicState(room) {
     notices: room.notices,
     settings: ensureSettings(room),
     cue: room.cue || null,
+    chooserId: room.chooserId || null,
+    closed: Boolean(room.closed),
     current: opened
       ? {
           topic: current.topic,
@@ -172,6 +182,8 @@ export function hostState(room) {
       cells: room.pack.cells.map((row) => row.map(cellPublic)),
       players: playersList(room),
       settings: ensureSettings(room),
+      chooserId: room.chooserId || null,
+      closed: Boolean(room.closed),
       current: room.current
         ? {
             topic: room.current.topic,
@@ -235,6 +247,7 @@ function applyJudge(room, correct, onChange) {
   const stake = current.stake || current.value;
   if (correct) {
     player.score += stake;
+    room.chooserId = player.id;
     pushCue(room, "correct");
     closeCell(room);
     onChange();
@@ -280,8 +293,23 @@ export function createEngine(room, onChange) {
     }, wait);
   };
 
+  const startSoloAnswer = () => {
+    if (!room.current?.soloId) return;
+    room.current.winnerId = room.current.soloId;
+    room.current.buzzersEnabled = false;
+    room.phase = "answering";
+    room.current.deadline = Date.now() + ensureSettings(room).answerSeconds * 1000;
+    pushCue(room, "buzz");
+    startAnswerTimer();
+    onChange();
+  };
+
   const openBuzzers = () => {
     if (!room.current || room.phase !== "open") return;
+    if (room.current.soloId) {
+      startSoloAnswer();
+      return;
+    }
     room.current.buzzersEnabled = true;
     room.phase = "buzz";
     room.current.deadline = Date.now() + ensureSettings(room).buzzSeconds * 1000;
@@ -297,8 +325,15 @@ export function createEngine(room, onChange) {
   };
 
   const beginQuestion = (settings) => {
+    const solo = Boolean(room.current.soloId);
+    room.notices = {};
     room.current.opened = true;
-    room.current.buzzersEnabled = settings.readSeconds === 0;
+    room.current.winnerId = solo ? room.current.soloId : null;
+    room.current.buzzersEnabled = !solo && settings.readSeconds === 0;
+    if (solo && settings.readSeconds === 0) {
+      startSoloAnswer();
+      return;
+    }
     room.current.deadline = Date.now() + (settings.readSeconds === 0 ? settings.buzzSeconds : settings.readSeconds) * 1000;
     room.phase = settings.readSeconds === 0 ? "buzz" : "open";
     pushCue(room, settings.readSeconds === 0 ? "buzzers" : "open");
@@ -345,6 +380,15 @@ export function createEngine(room, onChange) {
       return;
     }
 
+    if (message.type === "room:close") {
+      clearTimer();
+      room.closed = true;
+      room.phase = "closed";
+      room.current = null;
+      onChange();
+      return;
+    }
+
     if (message.type === "player:join") {
       const name = String(message.name || "").trim().slice(0, 24);
       if (!name) return notice(clientId, "Введите имя");
@@ -372,19 +416,31 @@ export function createEngine(room, onChange) {
     player.lastSeen = Date.now();
 
     if (message.type === "player:bid") {
-      if (room.phase !== "auction" || !room.current) return notice(clientId, "Сейчас нельзя сделать ставку");
+      if (room.phase !== "auction" || !room.current) return;
       const { min, max } = bidRange(player, room.current.value);
       const amount = Math.floor(Number(message.amount) || 0);
       if (amount < min || amount > max) return notice(clientId, `Ставка от ${min} до ${max}`);
       room.current.bids[player.id] = { amount, at: Date.now() };
+      delete room.notices[clientId];
       onChange();
       return;
     }
 
+    if (message.type === "player:select") {
+      if (room.phase !== "board") return;
+      if (room.chooserId && room.chooserId !== player.id) return notice(clientId, "Сейчас выбирает другой игрок");
+      try {
+        host({ type: "host:select", topicIndex: message.topicIndex, valueIndex: message.valueIndex });
+      } catch (error) {
+        notice(clientId, error.message);
+      }
+      return;
+    }
+
     if (message.type === "player:buzz") {
-      if (room.phase !== "buzz" || !room.current?.buzzersEnabled) return notice(clientId, "Кнопка ещё закрыта");
-      if (room.current.soloId && room.current.soloId !== player.id) return notice(clientId, "Сейчас отвечает другой игрок");
-      if (room.current.wrongIds.includes(player.id)) return notice(clientId, "Вы уже отвечали на этот вопрос");
+      if (room.phase !== "buzz" || !room.current?.buzzersEnabled) return;
+      if (room.current.soloId && room.current.soloId !== player.id) return;
+      if (room.current.wrongIds.includes(player.id)) return;
       if (room.current.winnerId) return;
       room.current.winnerId = player.id;
       room.current.buzzersEnabled = false;
@@ -392,6 +448,7 @@ export function createEngine(room, onChange) {
       pushCue(room, "buzz");
       room.current.deadline = Date.now() + ensureSettings(room).answerSeconds * 1000;
       startAnswerTimer();
+      delete room.notices[clientId];
       onChange();
       return;
     }
@@ -417,6 +474,7 @@ export function createEngine(room, onChange) {
     if (message.type === "host:start") {
       if (!Object.keys(room.players).length) throw new Error("Нужен хотя бы один игрок");
       room.phase = "board";
+      room.chooserId = lowestScoreChooser(room);
       pushCue(room, "start");
       onChange();
       return;
@@ -429,6 +487,8 @@ export function createEngine(room, onChange) {
       room.lastResult = null;
       room.final = null;
       room.notices = {};
+      room.chooserId = null;
+      room.closed = false;
       for (const player of Object.values(room.players)) player.score = 0;
       onChange();
       return;
@@ -444,7 +504,9 @@ export function createEngine(room, onChange) {
       return;
     }
     if (message.type === "host:select") {
+      if (room.closed || room.phase === "closed") throw new Error("Комната закрыта");
       if (room.phase !== "board") throw new Error("Сейчас нельзя выбрать клетку");
+      room.notices = {};
       const topicIndex = Number(message.topicIndex);
       const valueIndex = Number(message.valueIndex);
       const cell = room.pack.cells[topicIndex]?.[valueIndex];
@@ -525,6 +587,7 @@ export function createEngine(room, onChange) {
       clearTimer();
       if (room.phase === "reveal") closeCell(room);
       else throw new Error("Сейчас нельзя вернуться к табло");
+      room.notices = {};
       onChange();
       return;
     }
