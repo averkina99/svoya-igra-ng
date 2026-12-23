@@ -33,8 +33,7 @@ function svgCard(title, body, accent = "#c9a227") {
 
 function numberHandout(number) {
   const body = `
-    <text x="450" y="360" text-anchor="middle" font-family="Georgia, serif" font-size="180" fill="#1d3b2c">${number}</text>
-    <text x="450" y="470" text-anchor="middle" font-family="Georgia, serif" font-size="28" fill="#6b5a3a">временная раздатка</text>`;
+    <text x="450" y="360" text-anchor="middle" font-family="Georgia, serif" font-size="180" fill="#1d3b2c">${number}</text>`;
   return {
     type: "image",
     alt: "Картинка с числом",
@@ -68,7 +67,7 @@ function makeQuestion(topic, value) {
     return {
       topic,
       value,
-      prompt: `Временный вопрос на ${value}: сколько будет ${a} × ${b}?`,
+      prompt: `Сколько будет ${a} × ${b}?`,
       answer: String(a * b),
       handout: null,
     };
@@ -79,7 +78,7 @@ function makeQuestion(topic, value) {
     return {
       topic,
       value,
-      prompt: `Временный вопрос на ${value}: какое число на раздатке?`,
+      prompt: `Какое число на раздатке?`,
       answer: String(number),
       handout: numberHandout(number),
     };
@@ -90,7 +89,7 @@ function makeQuestion(topic, value) {
     return {
       topic,
       value,
-      prompt: `Временный вопрос на ${value}: сколько красных кругов на картинке?`,
+      prompt: `Сколько красных кругов на картинке?`,
       answer: String(count),
       handout: shapesHandout(count),
     };
@@ -101,7 +100,7 @@ function makeQuestion(topic, value) {
   return {
     topic,
     value,
-    prompt: `Временный вопрос на ${value}: какое слово загадано на раздатке?`,
+    prompt: `Какое слово загадано на раздатке?`,
     answer: word,
     handout: textHandout(masked),
   };
@@ -132,7 +131,7 @@ export function createRandomPack() {
     values: VALUES,
     cells,
     final: {
-      prompt: "Временный финал: какое число на раздатке?",
+      prompt: "Какое число на раздатке?",
       answer: String(finalNumber),
       handout: numberHandout(finalNumber),
     },

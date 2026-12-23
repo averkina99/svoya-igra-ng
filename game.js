@@ -1,4 +1,4 @@
-import { createRandomPack } from "./questions.js?v=12";
+import { createRandomPack } from "./questions.js?v=13";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
