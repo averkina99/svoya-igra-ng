@@ -1,4 +1,4 @@
-import { createRandomPack } from "./questions.js?v=6";
+import { createRandomPack } from "./questions.js?v=7";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -394,6 +394,18 @@ export function createEngine(room, onChange) {
     if (message.type === "host:start") {
       if (!Object.keys(room.players).length) throw new Error("Нужен хотя бы один игрок");
       room.phase = "board";
+      onChange();
+      return;
+    }
+    if (message.type === "host:restart") {
+      clearTimer();
+      room.pack = createRandomPack();
+      room.phase = "lobby";
+      room.current = null;
+      room.lastResult = null;
+      room.final = null;
+      room.notices = {};
+      for (const player of Object.values(room.players)) player.score = 0;
       onChange();
       return;
     }

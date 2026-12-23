@@ -1,6 +1,6 @@
 import mqtt from "https://esm.sh/mqtt@5.10.4";
 import QRCode from "https://esm.sh/qrcode@1.5.4";
-import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=6";
+import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=7";
 
 const app = document.querySelector("#app");
 const zoom = document.querySelector("#zoom");
@@ -58,8 +58,6 @@ function refreshHostView() {
   store.state = hostState(store.room);
   persistHost();
   publish("state", publicState(store.room), true);
-  const active = document.activeElement;
-  if (active && (active.closest?.(".settings") || active.matches?.("input"))) return;
   render();
 }
 
@@ -68,7 +66,6 @@ function refreshPlayerView() {
   store.state = playerState(store.publicRoom, store.clientId);
   const notice = store.publicRoom.notices?.[store.clientId];
   store.error = notice || "";
-  const active = document.activeElement;
   if (store.state.you) {
     store.playerId = store.state.you.id;
     localStorage.setItem("si-player", store.playerId);
@@ -76,7 +73,6 @@ function refreshPlayerView() {
     localStorage.setItem("si-room", store.publicRoom.code);
     localStorage.setItem("si-name", store.state.you.name);
   }
-  if (active && active.matches?.("input")) return;
   render();
 }
 
@@ -132,6 +128,27 @@ function connectBroker(index = 0) {
   });
   client.on("close", () => {
     store.connected = false;
+  });
+}
+
+function watchConnection() {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    keepAwake();
+    if (!store.role) return;
+    if (!store.client || store.client.disconnected) {
+      connectBroker();
+      return;
+    }
+    if (store.role === "player") {
+      publish("cmd", {
+        type: "player:join",
+        clientId: store.clientId,
+        playerId: store.playerId || undefined,
+        name: store.playerName,
+      });
+    }
+    if (store.role === "host" && store.room) refreshHostView();
   });
 }
 
@@ -246,9 +263,16 @@ function becomePlayer(roomCode, name) {
     return;
   }
   localStorage.setItem("si-name", store.playerName);
+  store.state = {
+    type: "state",
+    role: "player",
+    you: null,
+    room: { code: store.roomCode, phase: "lobby", players: [] },
+  };
   connectBroker();
   startPing();
   startTicker();
+  keepAwake();
   render();
 }
 
@@ -401,6 +425,7 @@ function hostCabinet(room) {
     <p class="lead">Вопрос появляется сразу. Кнопка ответа включается после времени на чтение.</p>
     ${settingsHtml(settings)}
     ${room.phase !== "lobby" ? `<button class="ghost wide" data-action="closeCabinet" style="margin-top:12px">Вернуться к игре</button>` : ""}
+    <button class="cranberry wide" data-action="restart" style="margin-top:12px">Перезапустить игру</button>
     ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}
   </section>`;
 }
@@ -417,6 +442,7 @@ function hostLobby(room) {
     <h3>Настройки</h3>
     ${settingsHtml(settings)}
     <button class="gold wide" data-action="start" style="margin-top:12px" ${room.players.length ? "" : "disabled"}>Начать игру</button>
+    <button class="cranberry wide" data-action="restart" style="margin-top:12px">Перезапустить игру</button>
     ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}
   </section>`;
 }
@@ -446,6 +472,7 @@ function hostGame(state) {
       ${boardHtml(room, true)}
       ${playersHtml(room.players, true)}
       ${done ? `<button class="gold wide" data-action="final">Открыть финал</button>` : ""}
+      <button class="cranberry wide" data-action="restart" style="margin-top:12px">Перезапустить игру</button>
       ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}
     </section>`;
   }
@@ -536,6 +563,7 @@ function hostFinal(room) {
         .join("")}
     </div>
     ${room.phase === "final_wager" ? `<button class="gold wide" data-action="openFinal">Открыть финальный вопрос</button>` : ""}
+    <button class="cranberry wide" data-action="restart" style="margin-top:12px">Перезапустить игру</button>
     ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}
   </section>`;
 }
@@ -629,15 +657,46 @@ function playerFinal(room, you) {
   </section>`;
 }
 
+function captureDraft() {
+  const active = document.activeElement;
+  if (!active || !app.contains(active) || !active.matches?.("input, textarea")) return null;
+  return {
+    id: active.id,
+    value: active.value,
+    start: active.selectionStart,
+    end: active.selectionEnd,
+  };
+}
+
+function restoreDraft(draft) {
+  if (!draft?.id) return;
+  const input = document.getElementById(draft.id);
+  if (!input) return;
+  input.value = draft.value;
+  input.focus();
+  try {
+    input.setSelectionRange(draft.start, draft.end);
+  } catch {
+    // Number inputs do not support selection ranges.
+  }
+}
+
 function render() {
+  const draft = captureDraft();
   if (!store.state) {
     app.innerHTML = homeScreen();
     bind();
+    restoreDraft(draft);
     return;
   }
   const screen = store.state.role === "host" ? hostGame(store.state) : playerGame(store.state);
-  app.innerHTML = `<button class="back" data-action="leave">Назад</button>${screen}`;
+  const leaveLabel = store.state.role === "player" ? "Выйти" : "Назад";
+  const restart = store.state.role === "host" && !screen.includes('data-action="restart"')
+    ? `<button class="cranberry wide" data-action="restart" style="margin-top:12px">Перезапустить игру</button>`
+    : "";
+  app.innerHTML = `<button class="back" data-action="leave">${leaveLabel}</button>${screen}${restart}`;
   bind();
+  restoreDraft(draft);
 }
 
 function bind() {
@@ -649,6 +708,11 @@ function bind() {
     send("player:join", { roomCode, name });
   });
   app.querySelector("[data-action='start']")?.addEventListener("click", () => send("host:start"));
+  app.querySelector("[data-action='restart']")?.addEventListener("click", () => {
+    if (!confirm("Перезапустить игру? Счёт обнулится, вопросы будут новые.")) return;
+    store.hostScreen = "play";
+    send("host:restart");
+  });
   app.querySelector("[data-action='cabinet']")?.addEventListener("click", () => {
     store.hostScreen = "cabinet";
     render();
@@ -713,6 +777,7 @@ zoom.addEventListener("click", () => {
   zoom.innerHTML = "";
 });
 
+watchConnection();
 render();
 
 if (store.role === "host" && store.hostToken && localStorage.getItem("si-room-state")) becomeHost();
