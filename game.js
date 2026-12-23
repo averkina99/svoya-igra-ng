@@ -12,6 +12,27 @@ export function makeId() {
   return Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6);
 }
 
+export const DEFAULT_SETTINGS = {
+  readSeconds: 5,
+  buzzSeconds: 15,
+  answerSeconds: 10,
+};
+
+export function clampSeconds(value, fallback) {
+  const number = Math.floor(Number(value));
+  if (!Number.isFinite(number)) return fallback;
+  return Math.max(0, Math.min(60, number));
+}
+
+export function ensureSettings(room) {
+  room.settings = {
+    readSeconds: clampSeconds(room.settings?.readSeconds, DEFAULT_SETTINGS.readSeconds),
+    buzzSeconds: clampSeconds(room.settings?.buzzSeconds, DEFAULT_SETTINGS.buzzSeconds),
+    answerSeconds: clampSeconds(room.settings?.answerSeconds, DEFAULT_SETTINGS.answerSeconds),
+  };
+  return room.settings;
+}
+
 export function createRoom(code) {
   return {
     code,
@@ -23,6 +44,7 @@ export function createRoom(code) {
     lastResult: null,
     final: null,
     notices: {},
+    settings: { ...DEFAULT_SETTINGS },
     joinUrl: "",
     qr: "",
   };
@@ -70,6 +92,7 @@ export function publicState(room) {
     cells: room.pack.cells.map((row) => row.map(cellPublic)),
     players: playersList(room),
     notices: room.notices,
+    settings: ensureSettings(room),
     current: opened
       ? {
           topic: current.topic,
@@ -81,6 +104,7 @@ export function publicState(room) {
           buzzersEnabled: current.buzzersEnabled,
           winnerId: current.winnerId,
           wrongIds: current.wrongIds,
+          deadline: current.deadline || null,
         }
       : null,
     final: room.final
@@ -111,6 +135,7 @@ export function hostState(room) {
       values: room.pack.values,
       cells: room.pack.cells.map((row) => row.map(cellPublic)),
       players: playersList(room),
+      settings: ensureSettings(room),
       current: room.current
         ? {
             topic: room.current.topic,
@@ -122,6 +147,7 @@ export function hostState(room) {
             buzzersEnabled: room.current.buzzersEnabled,
             winnerId: room.current.winnerId,
             wrongIds: room.current.wrongIds,
+            deadline: room.current.deadline || null,
           }
         : null,
       final: room.final
@@ -177,9 +203,11 @@ function applyJudge(room, correct, onChange) {
   if (canBuzz) {
     room.phase = "buzz";
     current.buzzersEnabled = true;
+    current.deadline = Date.now() + ensureSettings(room).buzzSeconds * 1000;
   } else {
     room.phase = "reveal";
     current.buzzersEnabled = false;
+    current.deadline = null;
   }
   onChange();
 }
@@ -194,13 +222,54 @@ export function createEngine(room, onChange) {
 
   const startAnswerTimer = () => {
     clearTimer();
+    const wait = Math.max(0, (room.current?.deadline || Date.now()) - Date.now());
     timer = setTimeout(() => {
       if (room.phase !== "answering" || !room.current) return;
       applyJudge(room, false, () => {
         clearTimer();
         onChange();
       });
-    }, 10000);
+      if (room.phase === "buzz") startBuzzTimer();
+    }, wait);
+  };
+
+  const openBuzzers = () => {
+    if (!room.current || room.phase !== "open") return;
+    room.current.buzzersEnabled = true;
+    room.phase = "buzz";
+    room.current.deadline = Date.now() + ensureSettings(room).buzzSeconds * 1000;
+    startBuzzTimer();
+    onChange();
+  };
+
+  const startReadTimer = () => {
+    clearTimer();
+    const wait = Math.max(0, (room.current?.deadline || Date.now()) - Date.now());
+    timer = setTimeout(openBuzzers, wait);
+  };
+
+  const startBuzzTimer = () => {
+    clearTimer();
+    const wait = Math.max(0, (room.current?.deadline || Date.now()) - Date.now());
+    timer = setTimeout(() => {
+      if (room.phase !== "buzz" || !room.current) return;
+      room.phase = "reveal";
+      room.current.buzzersEnabled = false;
+      room.current.deadline = null;
+      onChange();
+    }, wait);
+  };
+
+  const resumeTimers = () => {
+    if (!room.current) return;
+    if (room.phase === "preview") {
+      room.current.opened = true;
+      room.phase = "open";
+      room.current.deadline = Date.now() + ensureSettings(room).readSeconds * 1000;
+    }
+    if (room.phase === "open") startReadTimer();
+    else if (room.phase === "buzz") startBuzzTimer();
+    else if (room.phase === "answering") startAnswerTimer();
   };
 
   const notice = (clientId, message) => {
@@ -252,6 +321,7 @@ export function createEngine(room, onChange) {
       room.current.winnerId = player.id;
       room.current.buzzersEnabled = false;
       room.phase = "answering";
+      room.current.deadline = Date.now() + ensureSettings(room).answerSeconds * 1000;
       startAnswerTimer();
       onChange();
       return;
@@ -281,12 +351,22 @@ export function createEngine(room, onChange) {
       onChange();
       return;
     }
+    if (message.type === "host:settings") {
+      room.settings = {
+        readSeconds: clampSeconds(message.readSeconds, DEFAULT_SETTINGS.readSeconds),
+        buzzSeconds: clampSeconds(message.buzzSeconds, DEFAULT_SETTINGS.buzzSeconds),
+        answerSeconds: clampSeconds(message.answerSeconds, DEFAULT_SETTINGS.answerSeconds),
+      };
+      onChange();
+      return;
+    }
     if (message.type === "host:select") {
       if (room.phase !== "board") throw new Error("Сейчас нельзя выбрать клетку");
       const topicIndex = Number(message.topicIndex);
       const valueIndex = Number(message.valueIndex);
       const cell = room.pack.cells[topicIndex]?.[valueIndex];
       if (!cell || cell.played) throw new Error("Эта клетка уже сыграна");
+      const settings = ensureSettings(room);
       room.current = {
         topicIndex,
         valueIndex,
@@ -295,26 +375,15 @@ export function createEngine(room, onChange) {
         prompt: cell.prompt,
         answer: cell.answer,
         handout: cell.handout,
-        opened: false,
-        buzzersEnabled: false,
+        opened: true,
+        buzzersEnabled: settings.readSeconds === 0,
         winnerId: null,
         wrongIds: [],
+        deadline: Date.now() + (settings.readSeconds === 0 ? settings.buzzSeconds : settings.readSeconds) * 1000,
       };
-      room.phase = "preview";
-      onChange();
-      return;
-    }
-    if (message.type === "host:open") {
-      if (room.phase !== "preview" || !room.current) throw new Error("Сначала выберите вопрос");
-      room.current.opened = true;
-      room.phase = "open";
-      onChange();
-      return;
-    }
-    if (message.type === "host:buzzers") {
-      if (room.phase !== "open" || !room.current) throw new Error("Сначала откройте вопрос");
-      room.current.buzzersEnabled = true;
-      room.phase = "buzz";
+      room.phase = settings.readSeconds === 0 ? "buzz" : "open";
+      if (room.phase === "buzz") startBuzzTimer();
+      else startReadTimer();
       onChange();
       return;
     }
@@ -323,6 +392,7 @@ export function createEngine(room, onChange) {
       clearTimer();
       room.phase = "reveal";
       room.current.buzzersEnabled = false;
+      room.current.deadline = null;
       onChange();
       return;
     }
@@ -330,14 +400,13 @@ export function createEngine(room, onChange) {
       if (room.phase !== "answering") throw new Error("Сейчас никто не отвечает");
       clearTimer();
       applyJudge(room, Boolean(message.correct), onChange);
+      if (room.phase === "buzz") startBuzzTimer();
       return;
     }
     if (message.type === "host:toBoard") {
+      clearTimer();
       if (room.phase === "reveal") closeCell(room);
-      else if (room.phase === "preview") {
-        room.current = null;
-        room.phase = "board";
-      } else throw new Error("Сейчас нельзя вернуться к табло");
+      else throw new Error("Сейчас нельзя вернуться к табло");
       onChange();
       return;
     }
@@ -387,5 +456,6 @@ export function createEngine(room, onChange) {
     }
   };
 
+  resumeTimers();
   return { handle, host };
 }

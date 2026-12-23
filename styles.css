@@ -117,6 +117,18 @@ input {
 }
 
 .muted { color: #66756c; }
+.settings { display: grid; gap: 10px; margin: 12px 0; text-align: left; }
+.settings label { display: grid; gap: 6px; font-weight: 700; color: #314239; }
+.timer {
+  margin: 10px 0;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: #1d3b2c;
+  color: #f0d48a;
+  text-align: center;
+  font-weight: 800;
+}
+h3 { margin: 16px 0 0; font-family: Fraunces, serif; }
 .error {
   margin: 12px 0 0;
   color: #8d1d2d;
