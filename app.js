@@ -1,6 +1,6 @@
 import mqtt from "https://esm.sh/mqtt@5.10.4";
 import QRCode from "https://esm.sh/qrcode@1.5.4";
-import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=24";
+import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=25";
 
 const app = document.querySelector("#app");
 const zoom = document.querySelector("#zoom");
@@ -43,6 +43,7 @@ const store = {
   pressing: false,
   renderQueued: false,
   lastPointerActionAt: 0,
+  pointerHandled: false,
   pendingCmd: null,
   pressTimer: null,
   readSyncAt: 0,
@@ -583,6 +584,20 @@ function releasePress() {
   store.pressing = false;
   clearTimeout(store.pressTimer);
   flushQueuedRender();
+}
+
+function deferReleasePress() {
+  clearTimeout(store.pressTimer);
+  store.pressTimer = setTimeout(() => {
+    store.pressing = false;
+    flushQueuedRender();
+  }, 450);
+}
+
+function eventElement(event) {
+  const target = event.target;
+  if (target instanceof Element) return target;
+  return target?.parentElement || null;
 }
 
 function startTicker() {
@@ -1407,64 +1422,76 @@ function onAppPointerDown() {
 }
 
 function onAppPointerUp(event) {
+  store.pointerHandled = false;
   if (event.pointerType && event.pointerType !== "mouse") {
-    onAppAction(event);
-    store.lastPointerActionAt = Date.now();
+    if (onAppAction(event)) {
+      store.pointerHandled = true;
+      store.lastPointerActionAt = Date.now();
+    }
   }
-  releasePress();
+  deferReleasePress();
 }
 
 function onAppPointerCancel() {
+  store.pointerHandled = false;
   releasePress();
 }
 
 function onAppClick(event) {
-  if (Date.now() - store.lastPointerActionAt < 700) return;
+  if (store.pointerHandled && Date.now() - store.lastPointerActionAt < 700) {
+    store.pointerHandled = false;
+    releasePress();
+    return;
+  }
+  store.pointerHandled = false;
   onAppAction(event);
+  releasePress();
 }
 
 function onAppAction(event) {
-  const closeRoom = event.target.closest("[data-close-room]");
+  const target = eventElement(event);
+  if (!target) return false;
+  const closeRoom = target.closest("[data-close-room]");
   if (closeRoom) {
     send("room:close", { code: closeRoom.dataset.closeRoom });
-    return;
+    return true;
   }
-  const assign = event.target.closest("[data-assign]");
+  const assign = target.closest("[data-assign]");
   if (assign) {
     send("host:assignCat", { playerId: assign.dataset.assign });
-    return;
+    return true;
   }
-  const topicButton = event.target.closest("[data-topic]");
+  const topicButton = target.closest("[data-topic]");
   if (topicButton && !topicButton.disabled) {
     const payload = { topicIndex: topicButton.dataset.topic, valueIndex: topicButton.dataset.value };
     if (store.role === "player") send("player:select", payload);
     else send("host:select", payload);
-    return;
+    return true;
   }
-  const adjust = event.target.closest("[data-adjust]");
+  const adjust = target.closest("[data-adjust]");
   if (adjust) {
     send("host:adjust", { playerId: adjust.dataset.adjust, delta: Number(adjust.dataset.delta) });
-    return;
+    return true;
   }
-  const finalJudge = event.target.closest("[data-final]");
+  const finalJudge = target.closest("[data-final]");
   if (finalJudge) {
     send("host:judgeFinal", { playerId: finalJudge.dataset.final, correct: finalJudge.dataset.correct === "1" });
-    return;
+    return true;
   }
-  const zoomButton = event.target.closest("[data-zoom]");
+  const zoomButton = target.closest("[data-zoom]");
   if (zoomButton) {
     zoom.hidden = false;
     zoom.classList.remove("hidden");
     zoom.innerHTML = `<img src="${zoomButton.dataset.zoom}" alt="${zoomButton.dataset.alt}" />`;
-    return;
+    return true;
   }
-  const actionEl = event.target.closest("[data-action]");
-  if (!actionEl) return;
+  const actionEl = target.closest("[data-action]");
+  if (!actionEl) return false;
   const action = actionEl.dataset.action;
   if (actionEl.disabled) {
     const deadline = Number(document.querySelector("[data-deadline]")?.dataset.deadline || 0);
     const readOver = action === "buzz" && deadline && Date.now() >= deadline;
-    if (!readOver) return;
+    if (!readOver) return false;
     actionEl.disabled = false;
   }
   if (action === "leave") leaveRoom();
@@ -1489,7 +1516,7 @@ function onAppAction(event) {
       render();
     }
   } else if (action === "restart") {
-    if (!confirm("Перезапустить игру? Счёт обнулится, вопросы будут новые.")) return;
+    if (!confirm("Перезапустить игру? Счёт обнулится, вопросы будут новые.")) return true;
     store.hostScreen = "play";
     send("host:restart");
   } else if (action === "cabinet") {
@@ -1517,6 +1544,8 @@ function onAppAction(event) {
   else if (action === "buzz") send("player:buzz");
   else if (action === "wager") send("player:wager", { amount: app.querySelector("#wager")?.value });
   else if (action === "finalAnswer") send("player:finalAnswer", { text: app.querySelector("#finalAnswer")?.value });
+  else return false;
+  return true;
 }
 
 function bind() {
@@ -1540,7 +1569,7 @@ document.addEventListener("pointerdown", () => {
   if (store.role === "player" || store.role === "board") unlockAudio();
 }, { passive: true });
 document.addEventListener("pointerup", () => {
-  releasePress();
+  deferReleasePress();
 }, { passive: true });
 document.addEventListener("pointercancel", () => {
   releasePress();
