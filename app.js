@@ -1,6 +1,6 @@
 import mqtt from "https://esm.sh/mqtt@5.10.4";
 import QRCode from "https://esm.sh/qrcode@1.5.4";
-import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=20";
+import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=21";
 
 const app = document.querySelector("#app");
 const zoom = document.querySelector("#zoom");
@@ -35,6 +35,8 @@ const store = {
   cuePrimed: false,
   audioReady: false,
   audioCtx: null,
+  boardQr: "",
+  boardQrCode: "",
 };
 
 localStorage.setItem("si-client", store.clientId);
@@ -268,6 +270,39 @@ function soundUnlockHtml(room) {
   return `<button class="gold wide" data-action="unlockSound" style="margin:12px 0">Включить звук</button>`;
 }
 
+async function ensureBoardQr(code) {
+  const roomCode = String(code || "").trim().toUpperCase();
+  if (!roomCode) return;
+  if (store.boardQr && store.boardQrCode === roomCode) return;
+  store.boardQrCode = roomCode;
+  try {
+    store.boardQr = await QRCode.toDataURL(joinUrl(roomCode), {
+      margin: 1,
+      width: 360,
+      color: { dark: "#06145c", light: "#f7f1de" },
+    });
+  } catch {
+    store.boardQr = "";
+  }
+  if (store.role === "board") render();
+}
+
+function boardJoinHtml(room, compact) {
+  const code = escapeHtml(room?.code || store.roomCode || "");
+  const qr = store.boardQr ? `<img class="qr" src="${store.boardQr}" alt="QR-код для входа в игру" />` : "";
+  if (compact) {
+    return `<aside class="board-join compact">
+      ${qr}
+      <div class="code">${code}</div>
+    </aside>`;
+  }
+  return `<div class="board-join">
+    <div class="code">${code}</div>
+    <p class="lead">Сканируйте QR или введите код комнаты</p>
+    ${qr}
+  </div>`;
+}
+
 function refreshBoardView() {
   if (!store.publicRoom) return;
   store.state = { type: "state", role: "board", room: store.publicRoom };
@@ -284,6 +319,7 @@ function refreshBoardView() {
   } catch {
     // Sound must never block the board screen.
   }
+  ensureBoardQr(store.publicRoom.code || store.roomCode);
 }
 
 function connectBroker(url) {
@@ -475,7 +511,9 @@ function leaveRoom() {
   store.clients = [];
   store.client = null;
   ["si-role", "si-room", "si-host", "si-player", "si-room-state"].forEach((key) => localStorage.removeItem(key));
-  document.body.classList.remove("board-mode");
+  document.body.classList.remove("board-mode", "board-started");
+  store.boardQr = "";
+  store.boardQrCode = "";
   store.connected = false;
   store.error = "";
   store.role = null;
@@ -580,6 +618,7 @@ function becomeBoard(roomCode) {
   startTicker();
   keepAwake();
   render();
+  ensureBoardQr(store.roomCode);
 }
 
 function send(type, payload = {}) {
@@ -901,7 +940,7 @@ function boardGame(state) {
   if (!room.topics?.length) {
     return `<section class="lobby-card board-screen">
       <div class="brand">Общее табло</div>
-      <h2>Комната ${escapeHtml(room.code || store.roomCode)}</h2>
+      ${boardJoinHtml(room, false)}
       <p class="lead">Подключаемся к игре…</p>
       ${unlock}
       ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}
@@ -911,8 +950,8 @@ function boardGame(state) {
   if (room.phase === "lobby") {
     return `<section class="lobby-card board-screen">
       <div class="brand">Общее табло</div>
-      <div class="code">${escapeHtml(room.code)}</div>
-      <p class="lead">Ждём ведущего. Игроки входят по своей ссылке.</p>
+      ${boardJoinHtml(room, false)}
+      <p class="lead">Ждём ведущего. Игроки входят по QR или коду комнаты.</p>
       ${unlock}
       ${playersHtml(room.players || [])}
     </section>`;
@@ -977,7 +1016,7 @@ function boardGame(state) {
     </section>`;
   }
 
-  return `<section class="lobby-card board-screen"><div class="brand">Общее табло</div><p class="lead">Ждём ведущего.</p>${unlock}</section>`;
+  return `<section class="lobby-card board-screen"><div class="brand">Общее табло</div>${boardJoinHtml(room, false)}<p class="lead">Ждём ведущего.</p>${unlock}</section>`;
 }
 
 function playerGame(state) {
@@ -1109,6 +1148,7 @@ function restoreDraft(drafts) {
 function render() {
   const draft = captureDraft();
   if (!store.state) {
+    document.body.classList.remove("board-started");
     app.innerHTML = homeScreen();
     bind();
     restoreDraft(draft);
@@ -1120,7 +1160,10 @@ function render() {
     ? `<button class="cranberry wide" data-action="restart" style="margin-top:12px">Перезапустить игру</button>`
     : "";
   const toast = store.toast && !screen.includes("Настройки сохранены") ? `<p class="toast">${escapeHtml(store.toast)}</p>` : "";
-  app.innerHTML = `<button class="back" data-action="leave">${leaveLabel}</button>${screen}${restart}${toast}`;
+  const boardStarted = store.state.role === "board" && store.state.room?.phase && store.state.room.phase !== "lobby";
+  document.body.classList.toggle("board-started", Boolean(boardStarted));
+  const boardJoin = boardStarted ? boardJoinHtml(store.state.room, true) : "";
+  app.innerHTML = `<button class="back" data-action="leave">${leaveLabel}</button>${boardJoin}${screen}${restart}${toast}`;
   bind();
   restoreDraft(draft);
 }

@@ -282,6 +282,42 @@ h3 { margin: 16px 0 0; }
   box-shadow: 0 0 0 4px rgba(245, 215, 110, 0.35);
 }
 
+.board-join {
+  margin: 8px 0 16px;
+  text-align: center;
+}
+
+.board-join .lead {
+  margin: 8px 0 0;
+}
+
+.board-join.compact {
+  position: fixed;
+  top: 50px;
+  right: 8px;
+  z-index: 8;
+  width: 86px;
+  margin: 0;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(7, 18, 72, 0.92);
+  border: 1.5px solid rgba(245, 215, 110, 0.72);
+  box-shadow: 0 8px 20px rgba(2, 8, 32, 0.4);
+}
+
+.board-join.compact .qr {
+  width: 72px;
+  margin: 0 auto;
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.board-join.compact .code {
+  margin-top: 4px;
+  font-size: 16px;
+  letter-spacing: 0.12em;
+}
+
 .players { display: grid; gap: 8px; margin: 14px 0; }
 .player {
   display: flex;
@@ -455,6 +491,9 @@ body.board-mode #app {
   width: min(1100px, 100%);
   padding-top: 52px;
 }
+body.board-started #app {
+  padding-top: 128px;
+}
 body.board-mode .board-screen .prompt { font-size: clamp(28px, 5vw, 46px); }
 body.board-mode .topic { min-height: 84px; font-size: 16px; }
 body.board-mode .cell { min-height: 72px; font-size: 32px; }
@@ -468,4 +507,12 @@ body.board-mode button.back { opacity: 0.7; }
   .cell { font-size: 18px; min-height: 48px; }
   body.board-mode .topic { font-size: 11px; min-height: 62px; }
   body.board-mode .cell { font-size: 20px; min-height: 52px; }
+  .board-join.compact {
+    top: 48px;
+    right: 6px;
+    width: 78px;
+    padding: 5px;
+  }
+  .board-join.compact .qr { width: 66px; }
+  .board-join.compact .code { font-size: 14px; }
 }
