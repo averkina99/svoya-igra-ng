@@ -156,6 +156,28 @@ async function keepAwake() {
   }
 }
 
+function leaveRoom() {
+  clearInterval(store.pingTimer);
+  store.pingTimer = null;
+  if (store.client) {
+    store.client.end(true);
+    store.client = null;
+  }
+  ["si-role", "si-room", "si-host", "si-player", "si-room-state"].forEach((key) => localStorage.removeItem(key));
+  store.connected = false;
+  store.error = "";
+  store.role = null;
+  store.roomCode = "";
+  store.hostToken = "";
+  store.playerId = "";
+  store.room = null;
+  store.engine = null;
+  store.publicRoom = null;
+  store.state = null;
+  history.replaceState({}, "", location.pathname);
+  render();
+}
+
 async function becomeHost() {
   const saved = localStorage.getItem("si-room-state");
   store.room = saved && store.hostToken ? JSON.parse(saved) : createRoom(makeCode());
@@ -294,7 +316,7 @@ function homeScreen() {
   return `<section class="hero">
     <div class="brand">Новогодний вечер</div>
     <h1>Своя игра</h1>
-    <p class="lead">Ведущий раздаёт интернет и открывает вопрос со своего телефона. У игроков появляются задание, раздатка и кнопка ответа.</p>
+    <p class="lead">Ведущий открывает вопрос со своего телефона. У игроков появляются задание, раздатка и кнопка ответа. Нужен обычный интернет.</p>
     <div class="stack">
       <button class="gold wide" data-action="host">Я ведущий</button>
       <input id="room" maxlength="4" placeholder="Код комнаты" value="${roomPrefill}" />
@@ -309,7 +331,7 @@ function hostLobby(room) {
   return `<section class="lobby-card">
     <div class="brand">Комната ведущего</div>
     <div class="code">${escapeHtml(room.code)}</div>
-    <p class="muted" style="text-align:center">Раздайте интернет. Игроки открывают ссылку или QR-код. Эту страницу не закрывайте.</p>
+    <p class="muted" style="text-align:center">Игроки открывают ссылку или QR-код. Эту страницу не закрывайте.</p>
     ${room.qr ? `<img class="qr" src="${room.qr}" alt="QR-код комнаты" />` : ""}
     <p class="muted" style="text-align:center; word-break:break-all">${escapeHtml(room.joinUrl)}</p>
     ${playersHtml(room.players)}
@@ -488,11 +510,13 @@ function render() {
     bind();
     return;
   }
-  app.innerHTML = store.state.role === "host" ? hostGame(store.state) : playerGame(store.state);
+  const screen = store.state.role === "host" ? hostGame(store.state) : playerGame(store.state);
+  app.innerHTML = `<button class="back" data-action="leave">Назад</button>${screen}`;
   bind();
 }
 
 function bind() {
+  app.querySelector("[data-action='leave']")?.addEventListener("click", () => leaveRoom());
   app.querySelector("[data-action='host']")?.addEventListener("click", () => send("host:create"));
   app.querySelector("[data-action='join']")?.addEventListener("click", () => {
     const roomCode = app.querySelector("#room").value.trim();
