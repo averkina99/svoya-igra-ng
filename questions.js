@@ -20,14 +20,15 @@ function escapeXml(value) {
 function svgCard(title, body, accent = "#c9a227") {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="640" viewBox="0 0 900 640">
-  <rect width="900" height="640" fill="#163528"/>
-  <rect x="28" y="28" width="844" height="584" rx="28" fill="#f4ead7"/>
+  <rect width="900" height="640" fill="#0f3a28"/>
+  <rect x="22" y="22" width="856" height="596" rx="30" fill="#c41e3a"/>
+  <rect x="36" y="36" width="828" height="568" rx="24" fill="#f4ead7"/>
   <text x="450" y="110" text-anchor="middle" font-family="Georgia, serif" font-size="28" fill="#7a6230">${escapeXml(title)}</text>
   ${body}
-  <circle cx="90" cy="90" r="10" fill="${accent}"/>
-  <circle cx="810" cy="90" r="10" fill="${accent}"/>
-  <circle cx="90" cy="550" r="10" fill="${accent}"/>
-  <circle cx="810" cy="550" r="10" fill="${accent}"/>
+  <circle cx="92" cy="92" r="12" fill="${accent}"/>
+  <circle cx="808" cy="92" r="12" fill="#c41e3a"/>
+  <circle cx="92" cy="548" r="12" fill="#1f6b3a"/>
+  <circle cx="808" cy="548" r="12" fill="${accent}"/>
 </svg>`;
 }
 

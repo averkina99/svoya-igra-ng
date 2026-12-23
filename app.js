@@ -1,6 +1,6 @@
 import mqtt from "https://esm.sh/mqtt@5.10.4";
 import QRCode from "https://esm.sh/qrcode@1.5.4";
-import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=13";
+import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=17";
 
 const app = document.querySelector("#app");
 const zoom = document.querySelector("#zoom");
@@ -615,6 +615,7 @@ function homeScreen() {
   return `<section class="hero">
     <div class="brand">Новогодний вечер</div>
     <h1>Своя игра</h1>
+    <p class="festive-line">Гирлянды, снег и вопросы у ёлки</p>
     <p class="lead">Ведущий открывает вопрос со своего телефона. У игроков появляются задание, раздатка и кнопка ответа. Нужен обычный интернет.</p>
     <div class="stack">
       <button class="gold wide" data-action="host">Я ведущий</button>
