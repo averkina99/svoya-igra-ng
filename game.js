@@ -1,4 +1,4 @@
-import { createRandomPack } from "./questions.js?v=9";
+import { createRandomPack } from "./questions.js?v=10";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -53,6 +53,7 @@ export function createRoom(code) {
     final: null,
     notices: {},
     settings: { ...DEFAULT_SETTINGS },
+    rev: 0,
     joinUrl: "",
     qr: "",
   };
@@ -94,6 +95,7 @@ export function publicState(room) {
 
   return {
     code: room.code,
+    rev: room.rev || 0,
     phase: room.phase,
     topics: room.pack.topics,
     values: room.pack.values,
@@ -317,10 +319,7 @@ export function createEngine(room, onChange) {
     const clientId = message.clientId;
     if (message.type === "player:ping") {
       const player = findPlayerByClient(room, clientId);
-      if (player) {
-        player.lastSeen = Date.now();
-        onChange();
-      }
+      if (player) player.lastSeen = Date.now();
       return;
     }
 

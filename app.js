@@ -1,6 +1,6 @@
 import mqtt from "https://esm.sh/mqtt@5.10.4";
 import QRCode from "https://esm.sh/qrcode@1.5.4";
-import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=9";
+import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=10";
 
 const app = document.querySelector("#app");
 const zoom = document.querySelector("#zoom");
@@ -29,6 +29,7 @@ const store = {
   pingTimer: null,
   tickTimer: null,
   hostScreen: "play",
+  burstTimers: [],
 };
 
 localStorage.setItem("si-client", store.clientId);
@@ -87,11 +88,23 @@ function applyVisibleSettings() {
   store.engine.host({ type: "host:settings", ...readSettingsInputs() });
 }
 
+function publishHostState() {
+  if (!store.room) return;
+  store.room.rev = (store.room.rev || 0) + 1;
+  publish("state", publicState(store.room), true);
+}
+
+function burstHostState() {
+  publishHostState();
+  store.burstTimers.forEach((timer) => clearTimeout(timer));
+  store.burstTimers = [120, 280, 500].map((delay) => setTimeout(publishHostState, delay));
+}
+
 function refreshHostView() {
   if (!store.room) return;
   store.state = hostState(store.room);
   persistHost();
-  publish("state", publicState(store.room), true);
+  burstHostState();
   render();
 }
 
@@ -123,7 +136,7 @@ function connectBroker(url) {
     store.error = "";
     if (store.role === "host") {
       client.subscribe(topic("cmd"), { qos: 1 });
-      publish("state", publicState(store.room), true);
+      publishHostState();
     } else if (store.role === "player") {
       client.subscribe(topic("state"), { qos: 1 });
       publish("cmd", {
@@ -144,6 +157,9 @@ function connectBroker(url) {
     }
     if (store.role === "host" && name === topic("cmd")) store.engine.handle(message);
     if (store.role === "player" && name === topic("state")) {
+      const incomingRev = Number(message.rev) || 0;
+      const currentRev = Number(store.publicRoom?.rev) || 0;
+      if (incomingRev && currentRev && incomingRev < currentRev) return;
       store.publicRoom = message;
       store.lastStateAt = Date.now();
       refreshPlayerView();
@@ -211,11 +227,11 @@ function startPing() {
         publish("cmd", { type: "player:ping", clientId: store.clientId });
       }
     }
-    if (store.role === "player" && Date.now() - (store.lastStateAt || store.listenStartedAt || Date.now()) > 8000) {
+    if (store.role === "player" && !store.clients.some((client) => client.connected)) {
       connectAll();
     }
-    if (store.role === "host" && store.room) refreshHostView();
-  }, 4000);
+    if (store.role === "host" && store.room) publishHostState();
+  }, 700);
 }
 
 async function keepAwake() {
@@ -251,6 +267,8 @@ function leaveRoom() {
   store.pingTimer = null;
   clearInterval(store.tickTimer);
   store.tickTimer = null;
+  store.burstTimers.forEach((timer) => clearTimeout(timer));
+  store.burstTimers = [];
   store.hostScreen = "play";
   store.clients.forEach((client) => {
     try {
