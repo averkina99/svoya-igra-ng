@@ -1,6 +1,6 @@
 import mqtt from "https://esm.sh/mqtt@5.10.4";
 import QRCode from "https://esm.sh/qrcode@1.5.4";
-import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=18";
+import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=20";
 
 const app = document.querySelector("#app");
 const zoom = document.querySelector("#zoom");
@@ -12,6 +12,7 @@ const store = {
   clients: [],
   connected: false,
   lastStateAt: 0,
+  lastReconnectAt: 0,
   listenStartedAt: 0,
   toast: "",
   toastTimer: null,
@@ -120,9 +121,27 @@ function refreshHostView() {
   render();
 }
 
+function questionFallback(room) {
+  const current = room?.current || {};
+  const prompt = current.prompt || "Вопрос открывается…";
+  return `<section class="panel">
+    <div class="brand">Вопрос</div>
+    <p class="prompt">${escapeHtml(prompt)}</p>
+  </section>`;
+}
+
 function refreshPlayerView() {
   if (!store.publicRoom) return;
-  store.state = playerState(store.publicRoom, store.clientId);
+  try {
+    store.state = playerState(store.publicRoom, store.clientId);
+  } catch {
+    store.state = {
+      type: "state",
+      role: "player",
+      you: null,
+      room: { code: store.roomCode, phase: store.publicRoom.phase || "lobby", players: [], current: store.publicRoom.current || null },
+    };
+  }
   const notice = store.publicRoom.notices?.[store.clientId];
   store.error = notice || "";
   if (store.state.you) {
@@ -132,8 +151,25 @@ function refreshPlayerView() {
     localStorage.setItem("si-room", store.publicRoom.code);
     localStorage.setItem("si-name", store.state.you.name);
   }
-  maybePlayCue(store.publicRoom);
-  render();
+  try {
+    sessionStorage.setItem(`si-live-${store.publicRoom.code}`, JSON.stringify(store.publicRoom));
+  } catch {
+    // A full phone storage must not hide the question.
+  }
+  try {
+    render();
+  } catch {
+    const phase = store.publicRoom.phase || "";
+    if (["open", "buzz", "answering", "reveal"].includes(phase)) {
+      app.innerHTML = `<button class="back" data-action="leave">Выйти</button>${questionFallback(store.publicRoom)}`;
+      bind();
+    }
+  }
+  try {
+    maybePlayCue(store.publicRoom);
+  } catch {
+    // Sound must never block the question screen.
+  }
 }
 
 function soundTargetOf(room) {
@@ -238,8 +274,16 @@ function refreshBoardView() {
   store.error = "";
   localStorage.setItem("si-role", "board");
   localStorage.setItem("si-room", store.publicRoom.code);
-  maybePlayCue(store.publicRoom);
-  render();
+  try {
+    render();
+  } catch (error) {
+    store.error = "Не удалось показать табло";
+  }
+  try {
+    maybePlayCue(store.publicRoom);
+  } catch {
+    // Sound must never block the board screen.
+  }
 }
 
 function connectBroker(url) {
@@ -276,11 +320,12 @@ function connectBroker(url) {
     } catch {
       return;
     }
-    if (store.role === "host" && name === topic("cmd")) store.engine.handle(message);
+    if (store.role === "host" && name === topic("cmd")) {
+      store.engine.handle(message);
+      if (message.type === "player:ping" || message.type === "player:sync") publishHostState();
+    }
     if ((store.role === "player" || store.role === "board") && name === topic("state")) {
-      const incomingAt = Number(message.updatedAt) || 0;
-      const currentAt = Number(store.publicRoom?.updatedAt) || 0;
-      if (incomingAt && currentAt && incomingAt < currentAt) return;
+      if (!acceptIncomingState(message)) return;
       store.publicRoom = message;
       store.lastStateAt = Date.now();
       if (store.role === "board") refreshBoardView();
@@ -304,6 +349,7 @@ function connectAll() {
   store.client = null;
   store.connected = false;
   store.listenStartedAt = Date.now();
+  store.lastReconnectAt = Date.now();
   BROKERS.forEach((url) => connectBroker(url));
   setTimeout(() => {
     if (!store.connected && store.role) {
@@ -313,45 +359,72 @@ function connectAll() {
   }, 9000);
 }
 
+function acceptIncomingState(message) {
+  if (!message || message.code !== store.roomCode || !message.phase) return false;
+  const incomingAt = Number(message.updatedAt) || 0;
+  const currentAt = Number(store.publicRoom?.updatedAt) || 0;
+  if (!incomingAt && currentAt) return false;
+  if (incomingAt && currentAt && incomingAt < currentAt) return false;
+  return true;
+}
+
+function cachedPublicRoom(code) {
+  try {
+    const room = JSON.parse(sessionStorage.getItem(`si-live-${code}`) || "null");
+    if (room?.code === code && room.phase) return room;
+  } catch {
+    // Ignore a broken cached room.
+  }
+  return null;
+}
+
+function requestFreshState() {
+  if (store.role === "player") {
+    publish("cmd", {
+      type: store.state?.you ? "player:sync" : "player:join",
+      clientId: store.clientId,
+      playerId: store.playerId || undefined,
+      name: store.playerName,
+    });
+  }
+  if (store.role === "board") publish("cmd", { type: "player:sync", clientId: store.clientId });
+}
+
+function ensureLive() {
+  if (store.role !== "player" && store.role !== "board") return;
+  const stale = store.lastStateAt && Date.now() - store.lastStateAt > 2000;
+  const silent = !store.lastStateAt && store.listenStartedAt && Date.now() - store.listenStartedAt > 2000;
+  const offline = !store.clients.some((client) => client.connected);
+  if (!stale && !silent && !offline) return;
+  if (Date.now() - store.lastReconnectAt < 4000) return;
+  store.lastReconnectAt = Date.now();
+  connectAll();
+}
+
+function wakeRoom() {
+  keepAwake();
+  if (!store.role) return;
+  if (!store.clients.some((client) => client.connected)) {
+    ensureLive();
+    return;
+  }
+  requestFreshState();
+  if (store.role === "host" && store.room) refreshHostView();
+}
+
 function watchConnection() {
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState !== "visible") return;
-    keepAwake();
-    if (!store.role) return;
-    if (!store.clients.some((client) => client.connected)) {
-      connectAll();
-      return;
-    }
-    if (store.role === "player") {
-      publish("cmd", {
-        type: "player:join",
-        clientId: store.clientId,
-        playerId: store.playerId || undefined,
-        name: store.playerName,
-      });
-    }
-    if (store.role === "host" && store.room) refreshHostView();
+    if (document.visibilityState === "visible") wakeRoom();
   });
+  window.addEventListener("pageshow", wakeRoom);
+  window.addEventListener("focus", wakeRoom);
 }
 
 function startPing() {
   clearInterval(store.pingTimer);
   store.pingTimer = setInterval(() => {
-    if (store.role === "player" && store.connected) {
-      if (!store.state?.you) {
-        publish("cmd", {
-          type: "player:join",
-          clientId: store.clientId,
-          playerId: store.playerId || undefined,
-          name: store.playerName,
-        });
-      } else {
-        publish("cmd", { type: "player:ping", clientId: store.clientId });
-      }
-    }
-    if ((store.role === "player" || store.role === "board") && !store.clients.some((client) => client.connected)) {
-      connectAll();
-    }
+    if ((store.role === "player" || store.role === "board") && store.connected) requestFreshState();
+    ensureLive();
     if (store.role === "host" && store.room) publishHostState();
   }, 700);
 }
@@ -464,12 +537,25 @@ function becomePlayer(roomCode, name) {
     return;
   }
   localStorage.setItem("si-name", store.playerName);
-  store.state = {
-    type: "state",
-    role: "player",
-    you: null,
-    room: { code: store.roomCode, phase: "lobby", players: [] },
-  };
+  const cached = cachedPublicRoom(store.roomCode);
+  store.publicRoom = cached;
+  try {
+    store.state = cached
+      ? playerState(cached, store.clientId)
+      : {
+          type: "state",
+          role: "player",
+          you: null,
+          room: { code: store.roomCode, phase: "lobby", players: [] },
+        };
+  } catch {
+    store.state = {
+      type: "state",
+      role: "player",
+      you: null,
+      room: { code: store.roomCode, phase: "lobby", players: [] },
+    };
+  }
   connectAll();
   startPing();
   startTicker();
@@ -930,30 +1016,41 @@ function playerGame(state) {
       <button class="gold wide" data-action="bid" style="margin-top:12px">${mine ? "Изменить ставку" : "Сделать ставку"}</button>
       ${bidsHtml(room, current, false)}
     </section>`;
-  } else if (current && ["open", "buzz", "answering", "reveal"].includes(room.phase)) {
-    const soloBlocked = Boolean(current.soloId && current.soloId !== you.id);
-    const canBuzz = room.phase === "buzz" && !alreadyWrong && !soloBlocked;
-    body = `<section>
-      ${room.phase === "open" ? timerHtml(current.deadline, "Кнопка через") : ""}
-      ${room.phase === "buzz" ? timerHtml(current.deadline, "На кнопку") : ""}
-      ${room.phase === "answering" ? timerHtml(current.deadline, "На ответ") : ""}
-      ${currentQuestionHtml(current, { showAnswer: room.phase === "reveal" })}
-      ${
-        room.phase === "answering"
-          ? `<div class="banner">${current.winnerId === you.id ? "Отвечайте вслух" : `Отвечает ${escapeHtml(winner?.name || "игрок")}`}</div>`
-          : ""
-      }
-      ${room.phase === "reveal" ? `<div class="banner">Ответ: ${escapeHtml(current.answer || "")}</div>` : ""}
-      ${
-        ["open", "buzz"].includes(room.phase)
-          ? `<button class="buzzer" data-action="buzz" ${canBuzz ? "" : "disabled"}>${
-              soloBlocked ? "Сейчас отвечает другой игрок" : alreadyWrong ? "Вы уже отвечали" : canBuzz ? "Отвечаю" : "Сначала прочитайте вопрос"
-            }</button>`
-          : ""
-      }
-    </section>`;
+  } else if (["open", "buzz", "answering", "reveal"].includes(room.phase)) {
+    if (!current?.prompt) {
+      body = `<section class="panel">
+        <div class="brand">Вопрос</div>
+        <p class="lead">Вопрос открывается…</p>
+      </section>`;
+    } else {
+      const soloBlocked = Boolean(current.soloId && current.soloId !== you.id);
+      const canBuzz = room.phase === "buzz" && !alreadyWrong && !soloBlocked;
+      body = `<section>
+        ${room.phase === "open" ? timerHtml(current.deadline, "Кнопка через") : ""}
+        ${room.phase === "buzz" ? timerHtml(current.deadline, "На кнопку") : ""}
+        ${room.phase === "answering" ? timerHtml(current.deadline, "На ответ") : ""}
+        ${currentQuestionHtml(current, { showAnswer: room.phase === "reveal" })}
+        ${
+          room.phase === "answering"
+            ? `<div class="banner">${current.winnerId === you.id ? "Отвечайте вслух" : `Отвечает ${escapeHtml(winner?.name || "игрок")}`}</div>`
+            : ""
+        }
+        ${room.phase === "reveal" ? `<div class="banner">Ответ: ${escapeHtml(current.answer || "")}</div>` : ""}
+        ${
+          ["open", "buzz"].includes(room.phase)
+            ? `<button class="buzzer" data-action="buzz" ${canBuzz ? "" : "disabled"}>${
+                soloBlocked ? "Сейчас отвечает другой игрок" : alreadyWrong ? "Вы уже отвечали" : canBuzz ? "Отвечаю" : "Сначала прочитайте вопрос"
+              }</button>`
+            : ""
+        }
+      </section>`;
+    }
   } else if (room.phase.startsWith("final") || room.phase === "done") {
     body = playerFinal(room, you);
+  }
+
+  if (!body) {
+    body = `<section class="panel"><div class="brand">Комната ${escapeHtml(room.code || "")}</div><p class="lead">Ждём ведущего.</p></section>`;
   }
 
   return `${soundUnlockHtml(room)}${body}<div class="scorebar"><span>${escapeHtml(you.name)}</span><strong>${you.score}</strong></div>

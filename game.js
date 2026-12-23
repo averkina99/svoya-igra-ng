@@ -1,4 +1,4 @@
-import { createRandomPack } from "./questions.js?v=18";
+import { createRandomPack } from "./questions.js?v=20";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -205,13 +205,16 @@ export function hostState(room) {
 }
 
 export function playerState(room, clientId) {
-  const you = room.players.find((player) => player.clientId === clientId) || null;
+  const players = Array.isArray(room?.players) ? room.players : [];
+  const you = players.find((player) => player.clientId === clientId) || null;
   return {
     type: "state",
     role: "player",
     you,
     room: {
       ...room,
+      phase: room?.phase || "lobby",
+      players,
       final: room.final
         ? {
             ...room.final,
@@ -336,7 +339,7 @@ export function createEngine(room, onChange) {
 
   const handle = (message) => {
     const clientId = message.clientId;
-    if (message.type === "player:ping") {
+    if (message.type === "player:ping" || message.type === "player:sync") {
       const player = findPlayerByClient(room, clientId);
       if (player) player.lastSeen = Date.now();
       return;
