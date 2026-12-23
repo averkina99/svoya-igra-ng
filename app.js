@@ -1,6 +1,6 @@
 import mqtt from "https://esm.sh/mqtt@5.10.4";
 import QRCode from "https://esm.sh/qrcode@1.5.4";
-import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=22";
+import { bidRange, createEngine, createRoom, ensureSettings, hostState, makeCode, makeId, playerState, publicState } from "./game.js?v=23";
 
 const app = document.querySelector("#app");
 const zoom = document.querySelector("#zoom");
@@ -40,6 +40,10 @@ const store = {
   viewSignature: "",
   rooms: {},
   appClickBound: false,
+  pressing: false,
+  renderQueued: false,
+  lastPointerActionAt: 0,
+  pendingCmd: null,
 };
 
 localStorage.setItem("si-client", store.clientId);
@@ -79,6 +83,25 @@ function publish(kind, payload, retain = false) {
     sent = true;
   }
   return sent;
+}
+
+function rememberPlayerCommand(payload) {
+  store.pendingCmd = { payload, tries: 0, at: Date.now() };
+}
+
+function retryPlayerCommand() {
+  const pending = store.pendingCmd;
+  if (!pending || store.role !== "player") return;
+  if (Date.now() - pending.at > 2500 || pending.tries >= 3) {
+    store.pendingCmd = null;
+    return;
+  }
+  pending.tries += 1;
+  publish("cmd", pending.payload);
+}
+
+function clearPlayerCommand() {
+  store.pendingCmd = null;
 }
 
 function showToast(message) {
@@ -173,6 +196,14 @@ function refreshPlayerView() {
     localStorage.setItem("si-role", "player");
     localStorage.setItem("si-room", store.publicRoom.code);
     localStorage.setItem("si-name", store.state.you.name);
+    const pending = store.pendingCmd?.payload;
+    const you = store.state.you;
+    const room = store.state.room;
+    if (pending?.type === "player:bid" && room.current?.bids?.[you.id]) clearPlayerCommand();
+    if (pending?.type === "player:buzz" && (room.current?.winnerId === you.id || room.phase === "answering")) clearPlayerCommand();
+    if (pending?.type === "player:select" && room.phase !== "board") clearPlayerCommand();
+    if (pending?.type === "player:wager" && room.final?.yourWager != null) clearPlayerCommand();
+    if (pending?.type === "player:finalAnswer" && room.final?.yourAnswer) clearPlayerCommand();
   }
   try {
     sessionStorage.setItem(`si-live-${store.publicRoom.code}`, JSON.stringify(store.publicRoom));
@@ -335,7 +366,6 @@ function boardJoinHtml(room, compact) {
   }
   return `<div class="board-join">
     <div class="code">${code}</div>
-    <p class="lead">Сканируйте QR или введите код комнаты</p>
     ${qr}
   </div>`;
 }
@@ -514,6 +544,7 @@ function startPing() {
   clearInterval(store.pingTimer);
   store.pingTimer = setInterval(() => {
     if ((store.role === "player" || store.role === "board") && store.connected) requestFreshState();
+    retryPlayerCommand();
     ensureLive();
     if (store.role === "host" && store.room) publishHostState();
   }, 700);
@@ -729,10 +760,15 @@ function send(type, payload = {}) {
     return;
   }
   if (store.role === "player") {
-    const sent = publish("cmd", { type, clientId: store.clientId, playerId: store.playerId, ...payload });
+    const command = { type, clientId: store.clientId, playerId: store.playerId, ...payload };
+    const sent = publish("cmd", command);
     if (!sent) {
       store.error = "Нет связи. Нажатие не ушло.";
       render();
+      return;
+    }
+    if (["player:bid", "player:buzz", "player:select", "player:wager", "player:finalAnswer"].includes(type)) {
+      rememberPlayerCommand(command);
     }
   }
 }
@@ -826,10 +862,7 @@ function bidsHtml(room, current, showAmount) {
 function homeScreen() {
   const roomPrefill = escapeHtml(store.roomCode);
   return `<section class="hero">
-    <div class="brand">Новогодний вечер</div>
     <h1>Своя игра</h1>
-    <p class="festive-line">Гирлянды, снег и вопросы у ёлки</p>
-    <p class="lead">Ведущий открывает вопрос со своего телефона. У игроков появляются задание, раздатка и кнопка ответа. Нужен обычный интернет.</p>
     <div class="stack">
       <button class="gold wide" data-action="host">Я ведущий</button>
       <input id="room" maxlength="4" placeholder="Код комнаты" value="${roomPrefill}" />
@@ -864,26 +897,42 @@ function settingsHtml(settings) {
   </div>`;
 }
 
+function phaseLabel(phase) {
+  return {
+    lobby: "ожидание",
+    board: "табло",
+    cat_assign: "кот в мешке",
+    auction: "ставка",
+    open: "вопрос",
+    buzz: "кнопка",
+    answering: "ответ",
+    reveal: "ответ",
+    final_wager: "финал",
+    final_open: "финал",
+    final_judge: "финал",
+    done: "конец",
+    closed: "закрыта",
+  }[phase] || "игра";
+}
+
 function roomsScreen() {
   const rooms = Object.values(store.rooms)
     .filter((room) => room?.code)
     .sort((a, b) => String(a.code).localeCompare(String(b.code)));
   return `<section class="lobby-card">
-    <div class="brand">Комнаты</div>
-    <h2>Список комнат</h2>
-    <p class="lead">Здесь видны открытые комнаты. Любую можно закрыть.</p>
+    <h2>Комнаты</h2>
     <div class="players">
       ${
         rooms.length
           ? rooms
               .map(
                 (room) => `<div class="player">
-                  <div><strong>${escapeHtml(room.code)}</strong><br /><small>${escapeHtml(room.phase || "lobby")} · игроков: ${Number(room.players) || 0}</small></div>
+                  <div><strong>${escapeHtml(room.code)}</strong><br /><small>${escapeHtml(phaseLabel(room.phase))} · ${Number(room.players) || 0}</small></div>
                   <button class="cranberry" data-close-room="${escapeHtml(room.code)}">Закрыть</button>
                 </div>`
               )
               .join("")
-          : `<p class="lead">Открытых комнат пока нет.</p>`
+          : `<p class="lead">Пока пусто</p>`
       }
     </div>
     ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}
@@ -893,9 +942,7 @@ function roomsScreen() {
 function hostCabinet(room) {
   const settings = room.settings || { readSeconds: 5, buzzSeconds: 15, answerSeconds: 10, soundTarget: "players" };
   return `<section class="lobby-card">
-    <div class="brand">Кабинет ведущего</div>
     <h2>Настройки</h2>
-    <p class="lead">Настройки можно менять во время игры. Звук включается здесь: игрокам или на общее табло.</p>
     ${settingsHtml(settings)}
     ${room.phase !== "lobby" ? `<button class="ghost wide" data-action="closeCabinet" style="margin-top:12px">Вернуться к игре</button>` : ""}
     <button class="cranberry wide" data-action="restart" style="margin-top:12px">Перезапустить игру</button>
@@ -910,13 +957,11 @@ function hostSettingsButton() {
 function hostLobby(room) {
   const settings = room.settings || { readSeconds: 5, buzzSeconds: 15, answerSeconds: 10, soundTarget: "players" };
   return `<section class="lobby-card">
-    <div class="brand">Кабинет ведущего</div>
     <div class="code">${escapeHtml(room.code)}</div>
-    <p class="muted" style="text-align:center">Игроки открывают ссылку или QR-код. Эту страницу не закрывайте.</p>
+    <p class="muted" style="text-align:center">Не закрывайте эту страницу</p>
     ${room.qr ? `<img class="qr" src="${room.qr}" alt="QR-код комнаты" />` : ""}
     <p class="muted" style="text-align:center; word-break:break-all">${escapeHtml(room.joinUrl)}</p>
-    <h3>Общее табло</h3>
-    <p class="muted" style="text-align:center">Откройте эту ссылку на отдельном телефоне и положите его экраном вверх.</p>
+    <h3>Табло</h3>
     ${room.boardQr ? `<img class="qr" src="${room.boardQr}" alt="QR-код табло" />` : ""}
     <p class="muted" style="text-align:center; word-break:break-all">${escapeHtml(room.boardUrl || "")}</p>
     ${playersHtml(room.players)}
@@ -928,11 +973,10 @@ function hostLobby(room) {
   </section>`;
 }
 
-function playerLobby(room, you) {
+function playerLobby(room) {
   return `<section class="lobby-card">
-    <div class="brand">Вы в игре</div>
-    <h2>${escapeHtml(you.name)}</h2>
-    <p class="lead">Ждём ведущего. Комната ${escapeHtml(room.code)}</p>
+    <div class="code">${escapeHtml(room.code)}</div>
+    <p class="lead">Ждём ведущего</p>
     ${playersHtml(room.players)}
   </section>`;
 }
@@ -948,7 +992,6 @@ function hostGame(state) {
   if (room.phase === "board") {
     const done = room.cells.every((col) => col.every((cell) => cell.played));
     return `<section class="panel">
-      <div class="brand">Пульт ведущего</div>
       <h2>Табло</h2>
       ${hostSettingsButton()}
       ${chooserBanner(room)}
@@ -962,10 +1005,9 @@ function hostGame(state) {
 
   if (room.phase === "cat_assign" && current) {
     return `<section class="special">
-      <div class="brand">Пульт ведущего</div>
       <h2>Кот в мешке</h2>
       ${hostSettingsButton()}
-      <p class="lead">${escapeHtml(current.topic)} · ${current.value}. Выберите, кто будет отвечать. Остальные не играют этот вопрос.</p>
+      <p class="lead">${escapeHtml(current.topic)} · ${current.value}</p>
       <div class="stack">
         ${room.players.map((player) => `<button class="gold wide" data-assign="${player.id}">${escapeHtml(player.name)} · ${player.score}</button>`).join("")}
       </div>
@@ -976,10 +1018,9 @@ function hostGame(state) {
   if (room.phase === "auction" && current) {
     const ready = Object.keys(current.bids || {}).length > 0;
     return `<section class="special">
-      <div class="brand">Пульт ведущего</div>
       <h2>Вопрос со ставкой</h2>
       ${hostSettingsButton()}
-      <p class="lead">${escapeHtml(current.topic)} · номинал ${current.value}. Игроки ставят на своих телефонах. Отвечает тот, кто поставил больше.</p>
+      <p class="lead">${escapeHtml(current.topic)} · ${current.value}</p>
       ${bidsHtml(room, current, true)}
       <button class="gold wide" data-action="closeAuction" ${ready ? "" : "disabled"}>Принять ставки</button>
       ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}
@@ -989,7 +1030,6 @@ function hostGame(state) {
   if (["preview", "open", "buzz", "answering", "reveal"].includes(room.phase) && current) {
     const solo = room.players.find((player) => player.id === current.soloId);
     return `<section>
-      <div class="brand">Пульт ведущего</div>
       ${hostSettingsButton()}
       ${room.phase === "open" ? timerHtml(current.deadline, current.soloId ? "Чтение" : "Кнопка через") : ""}
       ${room.phase === "buzz" ? timerHtml(current.deadline, "На кнопку") : ""}
@@ -1006,7 +1046,7 @@ function hostGame(state) {
       }
       ${
         room.phase === "reveal"
-          ? `<div class="stack"><div class="banner">Ответ: ${escapeHtml(current.answer)}</div><button class="gold wide" data-action="toBoard">К табло</button></div>`
+          ? `<button class="gold wide" data-action="toBoard">К табло</button>`
           : ""
       }
       ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}
@@ -1023,7 +1063,7 @@ function hostFinal(room) {
     <div class="brand">Финал</div>
     ${hostSettingsButton()}
     <h2>${room.phase === "done" ? "Итоги" : "Финальный вопрос"}</h2>
-    ${room.phase !== "final_wager" ? `<p class="prompt">${escapeHtml(final.prompt)}</p>${handoutHtml(final.handout)}<div class="answer-box">Ответ: ${escapeHtml(final.answer)}</div>` : `<p class="lead">Игроки делают ставки. Вопрос откроется после этого.</p>`}
+    ${room.phase !== "final_wager" ? `<p class="prompt">${escapeHtml(final.prompt)}</p>${handoutHtml(final.handout)}<div class="answer-box">Ответ: ${escapeHtml(final.answer)}</div>` : `<p class="lead">Ставки</p>`}
     <div class="players">
       ${room.players
         .map((player) => {
@@ -1075,7 +1115,6 @@ function boardGame(state) {
     return `<section class="lobby-card board-screen">
       <div class="brand">Общее табло</div>
       ${boardJoinHtml(room, false)}
-      <p class="lead">Ждём ведущего. Игроки входят по QR или коду комнаты.</p>
       ${playersHtml(room.players || [])}
     </section>`;
   }
@@ -1083,7 +1122,6 @@ function boardGame(state) {
   if (room.phase === "board") {
     return `<section class="panel board-screen">
       <div class="brand">Общее табло</div>
-      <h2>Своя игра</h2>
       ${chooserBanner(room)}
       ${boardHtml(room, false)}
       ${playersHtml(room.players || [])}
@@ -1094,7 +1132,7 @@ function boardGame(state) {
     return `<section class="special board-screen">
       <div class="brand">Общее табло</div>
       <h2>Кот в мешке</h2>
-      <p class="lead">${escapeHtml(current.topic)} · ${current.value}. Ведущий выбирает, кто будет отвечать.</p>
+      <p class="lead">${escapeHtml(current.topic)} · ${current.value}</p>
       ${playersHtml(room.players || [])}
     </section>`;
   }
@@ -1103,7 +1141,7 @@ function boardGame(state) {
     return `<section class="special board-screen">
       <div class="brand">Общее табло</div>
       <h2>Вопрос со ставкой</h2>
-      <p class="lead">${escapeHtml(current.topic)} · номинал ${current.value}. Игроки делают ставки.</p>
+      <p class="lead">${escapeHtml(current.topic)} · ${current.value}</p>
       ${bidsHtml(room, current, false)}
       ${playersHtml(room.players || [])}
     </section>`;
@@ -1119,7 +1157,6 @@ function boardGame(state) {
       ${solo ? `<div class="banner">Отвечает только ${escapeHtml(solo.name)}</div>` : ""}
       ${room.phase === "buzz" ? `<div class="banner">Ждём первое нажатие</div>` : ""}
       ${room.phase === "answering" ? `<div class="banner">Отвечает ${escapeHtml(winner?.name || "игрок")}</div>` : ""}
-      ${room.phase === "reveal" ? `<div class="banner">Ответ: ${escapeHtml(current.answer || "")}</div>` : ""}
       ${playersHtml(room.players || [])}
     </section>`;
   }
@@ -1151,28 +1188,24 @@ function playerGame(state) {
   const alreadyWrong = current?.wrongIds?.includes(you.id);
 
   let body = "";
-  if (room.phase === "lobby") body = playerLobby(room, you);
+  if (room.phase === "lobby") body = playerLobby(room);
   else if (room.phase === "board") {
     const canPick = !room.chooserId || room.chooserId === you.id;
     body = `<section class="panel">
-      <div class="brand">Табло</div>
       ${chooserBanner(room, you)}
       ${boardHtml(room, canPick)}
-      <div class="banner">${canPick ? "Выберите вопрос" : "Ждём следующий вопрос"}</div>
     </section>`;
   } else if (room.phase === "cat_assign") {
     body = `<section class="special">
-      <div class="brand">Кот в мешке</div>
-      <h2>${escapeHtml(current?.topic || "")} · ${current?.value || ""}</h2>
-      <p class="lead">Ведущий выбирает, кто будет отвечать на этот вопрос.</p>
+      <h2>Кот в мешке</h2>
+      <p class="lead">${escapeHtml(current?.topic || "")} · ${current?.value || ""}</p>
     </section>`;
   } else if (room.phase === "auction" && current) {
     const { min, max } = bidRange(you, current.value);
     const mine = current.bids?.[you.id];
     body = `<section class="special">
-      <div class="brand">Вопрос со ставкой</div>
-      <h2>${escapeHtml(current.topic)} · ${current.value}</h2>
-      <p class="lead">Поставьте от ${min} до ${max}. Отвечает игрок с самой большой ставкой.</p>
+      <h2>Вопрос со ставкой</h2>
+      <p class="lead">${escapeHtml(current.topic)} · ${current.value}</p>
       <input id="bid" type="number" min="${min}" max="${max}" value="${mine?.amount ?? min}" />
       <button class="gold wide" data-action="bid" style="margin-top:12px">${mine ? "Изменить ставку" : "Сделать ставку"}</button>
       ${bidsHtml(room, current, false)}
@@ -1193,8 +1226,8 @@ function playerGame(state) {
         ${room.phase === "answering" ? timerHtml(current.deadline, "На ответ") : ""}
         ${currentQuestionHtml(current, { showAnswer: room.phase === "reveal" })}
         ${
-          room.phase === "open" && solo
-            ? `<div class="banner">${soloBlocked ? "Сейчас отвечает другой игрок" : "После чтения начнётся время на ответ"}</div>`
+          room.phase === "open" && solo && soloBlocked
+            ? `<div class="banner">Сейчас отвечает другой игрок</div>`
             : ""
         }
         ${
@@ -1202,7 +1235,6 @@ function playerGame(state) {
             ? `<div class="banner">${current.winnerId === you.id ? "Отвечайте вслух" : `Отвечает ${escapeHtml(winner?.name || "игрок")}`}</div>`
             : ""
         }
-        ${room.phase === "reveal" ? `<div class="banner">Ответ: ${escapeHtml(current.answer || "")}</div>` : ""}
         ${
           ["open", "buzz"].includes(room.phase) && !solo
             ? `<button class="buzzer" data-action="buzz" ${canBuzz ? "" : "disabled"}>${
@@ -1220,7 +1252,8 @@ function playerGame(state) {
     body = `<section class="panel"><div class="brand">Комната ${escapeHtml(room.code || "")}</div><p class="lead">Ждём ведущего.</p></section>`;
   }
 
-  return `${soundUnlockHtml(room)}${body}<div class="scorebar"><span>${escapeHtml(you.name)}</span><strong>${you.score}</strong></div>
+  const scorebar = room.phase === "lobby" ? "" : `<div class="scorebar"><span>${escapeHtml(you.name)}</span><strong>${you.score}</strong></div>`;
+  return `${soundUnlockHtml(room)}${body}${scorebar}
     ${store.error ? `<p class="error">${escapeHtml(store.error)}</p>` : ""}`;
 }
 
@@ -1295,7 +1328,18 @@ function viewSignature() {
   });
 }
 
+function flushQueuedRender() {
+  if (!store.renderQueued || store.pressing) return;
+  store.renderQueued = false;
+  store.viewSignature = "";
+  render();
+}
+
 function render() {
+  if (store.pressing) {
+    store.renderQueued = true;
+    return;
+  }
   const signature = viewSignature();
   if (signature === store.viewSignature && app.innerHTML) return;
   store.viewSignature = signature;
@@ -1327,7 +1371,30 @@ function render() {
   restoreDraft(draft);
 }
 
+function onAppPointerDown() {
+  store.pressing = true;
+}
+
+function onAppPointerUp(event) {
+  store.pressing = false;
+  if (event.pointerType && event.pointerType !== "mouse") {
+    onAppAction(event);
+    store.lastPointerActionAt = Date.now();
+  }
+  flushQueuedRender();
+}
+
+function onAppPointerCancel() {
+  store.pressing = false;
+  flushQueuedRender();
+}
+
 function onAppClick(event) {
+  if (Date.now() - store.lastPointerActionAt < 700) return;
+  onAppAction(event);
+}
+
+function onAppAction(event) {
   const closeRoom = event.target.closest("[data-close-room]");
   if (closeRoom) {
     send("room:close", { code: closeRoom.dataset.closeRoom });
@@ -1420,6 +1487,9 @@ function onAppClick(event) {
 function bind() {
   if (store.appClickBound) return;
   store.appClickBound = true;
+  app.addEventListener("pointerdown", onAppPointerDown);
+  app.addEventListener("pointerup", onAppPointerUp);
+  app.addEventListener("pointercancel", onAppPointerCancel);
   app.addEventListener("click", onAppClick);
 }
 
@@ -1431,7 +1501,16 @@ zoom.addEventListener("click", () => {
 
 watchConnection();
 document.addEventListener("pointerdown", () => {
+  store.pressing = true;
   if (store.role === "player" || store.role === "board") unlockAudio();
+}, { passive: true });
+document.addEventListener("pointerup", () => {
+  store.pressing = false;
+  flushQueuedRender();
+}, { passive: true });
+document.addEventListener("pointercancel", () => {
+  store.pressing = false;
+  flushQueuedRender();
 }, { passive: true });
 render();
 
